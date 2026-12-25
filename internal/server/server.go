@@ -3,6 +3,8 @@
 package server
 
 import (
+	"context"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -92,6 +94,8 @@ func (s *Server) MTLSHandler() http.Handler {
 	return mux
 }
 
+const oidcStateCookieName = "gatekeeper_oidc_state"
+
 func (s *Server) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 	if s.Metrics != nil {
 		s.Metrics.RequestsTotal.Add(1)
@@ -113,6 +117,19 @@ func (s *Server) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to start oidc login", http.StatusInternalServerError)
 		return
 	}
+	if u, err := url.Parse(authURL); err == nil {
+		if state := u.Query().Get("state"); state != "" {
+			http.SetCookie(w, &http.Cookie{
+				Name:     oidcStateCookieName,
+				Value:    state,
+				Path:     "/auth/callback",
+				MaxAge:   600,
+				HttpOnly: true,
+				Secure:   true,
+				SameSite: http.SameSiteLaxMode,
+			})
+		}
+	}
 	http.Redirect(w, r, authURL, http.StatusFound)
 }
 
@@ -126,6 +143,30 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	code := r.URL.Query().Get("code")
 	state := r.URL.Query().Get("state")
+
+	stateCookie, err := r.Cookie(oidcStateCookieName)
+	http.SetCookie(w, &http.Cookie{
+		Name:     oidcStateCookieName,
+		Value:    "",
+		Path:     "/auth/callback",
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   true,
+		SameSite: http.SameSiteLaxMode,
+	})
+	if err != nil || state == "" || subtle.ConstantTimeCompare([]byte(stateCookie.Value), []byte(state)) != 1 {
+		if s.Metrics != nil {
+			s.Metrics.AuthFailureOIDC.Add(1)
+		}
+		s.logAudit(audit.Event{
+			AuthMethod: "oidc",
+			SourceIP:   s.clientIP(r),
+			Outcome:    "failure",
+			Detail:     "missing or mismatched OIDC state cookie",
+		})
+		http.Error(w, "authentication failed", http.StatusUnauthorized)
+		return
+	}
 	id, returnTo, err := s.OIDC.HandleCallback(r.Context(), code, state)
 	if err != nil {
 		if s.Metrics != nil {
@@ -418,9 +459,16 @@ func (s *Server) handleV4Connect(w http.ResponseWriter, r *http.Request) {
 		Outcome:    "allow",
 	})
 
+	req := r
+	if !sess.ExpiresAt.IsZero() {
+		ctx, cancel := context.WithDeadline(r.Context(), sess.ExpiresAt)
+		defer cancel()
+		req = r.WithContext(ctx)
+	}
+
 	allowEmptyOrigin := sess.AuthMethod == "mtls" && strings.TrimSpace(r.Header.Get("X-Gatekeeper-Session")) != ""
-	_ = s.Relay.ServeConnect(w, r, host, port, func(req *http.Request) bool {
-		return s.isAllowedOrigin(req, allowEmptyOrigin)
+	_ = s.Relay.ServeConnect(w, req, host, port, func(r *http.Request) bool {
+		return s.isAllowedOrigin(r, allowEmptyOrigin)
 	})
 }
 

@@ -27,6 +27,7 @@ import (
 
 const (
 	oidcStateTTL       = 10 * time.Minute
+	maxPendingAuths    = 1024
 	defaultOIDCTimeout = 10 * time.Second
 )
 
@@ -215,6 +216,10 @@ func (p *OIDCProvider) StartAuth(returnTo, redirectURI string) (string, error) {
 		if !v.expiresAt.After(now) {
 			delete(p.pending, k)
 		}
+	}
+	if len(p.pending) >= maxPendingAuths {
+		p.mu.Unlock()
+		return "", errors.New("too many pending OIDC logins")
 	}
 	p.pending[state] = pendingAuth{
 		nonce:        nonce,

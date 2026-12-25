@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -19,18 +20,21 @@ const (
 	RoleClient
 
 	wsWriteTimeout = 15 * time.Second
+	wsPingInterval = 30 * time.Second
+	wsIdleTimeout  = 90 * time.Second
 )
 
 // Session bridges a single corp-relay-v4 WebSocket connection and an SSH stream.
 type Session struct {
 	sid       string
 	ssh       io.ReadWriteCloser
-	ws        *websocket.Conn
+	ws        atomic.Pointer[websocket.Conn]
 	role      Role
 	rCount    uint64
 	wCount    uint64
 	wmu       sync.Mutex
 	closeOnce sync.Once
+	closed    atomic.Bool
 	done      chan struct{}
 }
 
@@ -57,15 +61,16 @@ func (s *Session) SID() string { return s.sid }
 // Done is closed when the session terminates.
 func (s *Session) Done() <-chan struct{} { return s.done }
 
-// Close cleanly tears down the SSH stream and signals Done exactly once.
+// Close cleanly tears down the SSH stream and WebSocket and signals Done exactly once.
 func (s *Session) Close() error {
 	var err error
 	s.closeOnce.Do(func() {
+		s.closed.Store(true)
 		if s.ssh != nil {
 			err = s.ssh.Close()
 		}
-		if s.ws != nil {
-			_ = s.ws.Close()
+		if ws := s.ws.Load(); ws != nil {
+			_ = ws.Close()
 		}
 		close(s.done)
 	})
@@ -75,21 +80,55 @@ func (s *Session) Close() error {
 // Run pumps bidirectional corp-relay-v4 frames between ws and ssh until either
 // side closes or returns an error.
 func (s *Session) Run(ws *websocket.Conn) error {
-	s.ws = ws
-	s.ws.SetReadLimit(MaxFrameLen)
+	s.ws.Store(ws)
+	if s.closed.Load() {
+		_ = ws.Close()
+		return errors.New("session closed before start")
+	}
+	ws.SetReadLimit(MaxFrameLen)
+	_ = ws.SetReadDeadline(time.Now().Add(wsIdleTimeout))
+	ws.SetPongHandler(func(string) error {
+		return ws.SetReadDeadline(time.Now().Add(wsIdleTimeout))
+	})
 	defer s.Close()
 
+	go s.runPing(ws)
+
 	errc := make(chan error, 2)
-	go s.runWS(errc)
+	go s.runWS(ws, errc)
 	go s.runSSH(errc)
 	return <-errc
 }
 
+func (s *Session) runPing(ws *websocket.Conn) {
+	ticker := time.NewTicker(wsPingInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.done:
+			return
+		case <-ticker.C:
+			s.wmu.Lock()
+			_ = ws.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
+			err := ws.WriteMessage(websocket.PingMessage, nil)
+			s.wmu.Unlock()
+			if err != nil {
+				_ = s.Close()
+				return
+			}
+		}
+	}
+}
+
 func (s *Session) writeCmd(cmd Command) error {
+	ws := s.ws.Load()
+	if ws == nil {
+		return errors.New("websocket not attached")
+	}
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
-	_ = s.ws.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
-	w, err := s.ws.NextWriter(websocket.BinaryMessage)
+	_ = ws.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
+	w, err := ws.NextWriter(websocket.BinaryMessage)
 	if err != nil {
 		return err
 	}
@@ -123,13 +162,14 @@ func (s *Session) runSSH(errc chan<- error) {
 	}
 }
 
-func (s *Session) runWS(errc chan<- error) {
+func (s *Session) runWS(ws *websocket.Conn, errc chan<- error) {
 	for {
-		msgType, r, err := s.ws.NextReader()
+		msgType, r, err := ws.NextReader()
 		if err != nil {
 			errc <- err
 			return
 		}
+		_ = ws.SetReadDeadline(time.Now().Add(wsIdleTimeout))
 		if msgType != websocket.BinaryMessage {
 			errc <- fmt.Errorf("unsupported websocket message type: %d", msgType)
 			return

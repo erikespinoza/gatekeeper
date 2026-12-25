@@ -16,6 +16,9 @@ All notable changes to `gatekeeper` are documented in this file.
 - `internal/server`: always replace session groups from OIDC `userinfo` responses on connect (including empty lists) so removed groups do not linger from the login-time ID token.
 - `internal/config`: strict boolean parsing (`"true"`/`"false"` only), required `https://` `server.relay_endpoint` when `mtls_listen_addr` is enabled, required `https://` `acme.directory_url`, and `gofmt` check in CI.
 - `internal/server`: implemented `nassh` `/cookie?ext=<id>&path=<path>` redirect contract (`version=2` `js-redirect`/`direct` with `)]}'` XSSI prefix, v1 `302` redirect), strict `ext` allowlist + path sanitization, and URL-encoded `/auth/login?next=...` redirects. (`/v4/reconnect` session resume is not yet implemented.)
+- `internal/auth`, `internal/server`: bound OIDC `state` to a short-lived `HttpOnly; Secure; SameSite=Lax` browser cookie (`gatekeeper_oidc_state`) verified in constant time on `/auth/callback` (prevents Login CSRF / session fixation) and capped pending OIDC logins at `1024`.
+- `internal/config`, `cmd/gatekeeper`: added `server.max_sessions` (default `256`) wired to `relayv4.Manager`, and added a 15m `SessionStore.PruneExpired()` loop updating `gatekeeper_active_sessions`.
+- `internal/relayv4`, `internal/server`: upgraded WebSocket and validated `Origin` **before** dialing target SSH, replaced `Session.ws` with `atomic.Pointer` (fixes `Close`/`Run` race), added 30s ping / 90s idle timeout, and bounded live relay contexts to `sess.ExpiresAt`.
 
 ## [0.1.0] - 2026-12-25
 

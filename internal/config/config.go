@@ -14,6 +14,7 @@ const (
 	DefaultListenAddr              = ":8443"
 	DefaultMTLSListenAddr          = ":8022"
 	DefaultHTTP01ListenAddr        = ":8080"
+	DefaultMaxSessions             = 256
 	DefaultMaxSessionAge           = 16 * time.Hour
 	DefaultDialTimeout             = 10 * time.Second
 	DefaultOIDCSessionTTL          = 15 * time.Minute
@@ -40,6 +41,7 @@ type ServerConfig struct {
 	ListenAddr                string
 	MTLSListenAddr            string
 	RelayEndpoint             string
+	MaxSessions               int
 	MaxSessionAge             time.Duration
 	DialTimeout               time.Duration
 	TrustedProxyCIDRs         []string
@@ -85,6 +87,7 @@ func Defaults() *Config {
 		Server: ServerConfig{
 			ListenAddr:                DefaultListenAddr,
 			MTLSListenAddr:            DefaultMTLSListenAddr,
+			MaxSessions:               DefaultMaxSessions,
 			MaxSessionAge:             DefaultMaxSessionAge,
 			DialTimeout:               DefaultDialTimeout,
 			ObservabilityAllowedCIDRs: append([]string(nil), DefaultObservabilityAllowedCIDRs...),
@@ -114,6 +117,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Server.DialTimeout <= 0 {
 		return errors.New("server.dial_timeout must be > 0")
+	}
+	if c.Server.MaxSessions < 0 {
+		return errors.New("server.max_sessions must be >= 0")
 	}
 	if c.Server.MaxSessionAge < 0 {
 		return errors.New("server.max_session_age must be >= 0")
@@ -298,6 +304,12 @@ func applyKV(cfg *Config, section, key, val string, lineNo int) error {
 		cfg.Server.MTLSListenAddr = val
 	case "server.relay_endpoint":
 		cfg.Server.RelayEndpoint = val
+	case "server.max_sessions":
+		var n int
+		_, err = fmt.Sscanf(val, "%d", &n)
+		if err == nil {
+			cfg.Server.MaxSessions = n
+		}
 	case "server.max_session_age":
 		cfg.Server.MaxSessionAge, err = time.ParseDuration(val)
 	case "server.dial_timeout":

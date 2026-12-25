@@ -152,7 +152,20 @@ func run(cfgPath string) error {
 	}
 
 	sessions := auth.NewSessionStore()
-	relayMgr := relayv4.NewManager(0, cfg.Server.MaxSessionAge, cfg.Server.DialTimeout)
+	go func() {
+		ticker := time.NewTicker(15 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				sessions.PruneExpired()
+				metrics.ActiveSessions.Store(int64(sessions.Count()))
+			}
+		}
+	}()
+	relayMgr := relayv4.NewManager(cfg.Server.MaxSessions, cfg.Server.MaxSessionAge, cfg.Server.DialTimeout)
 
 	srv := &server.Server{
 		Config:     cfg,

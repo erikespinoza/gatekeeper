@@ -72,14 +72,8 @@ func (m *Manager) ServeConnect(w http.ResponseWriter, r *http.Request, host stri
 	}
 	m.mu.Unlock()
 
-	target := net.JoinHostPort(host, strconv.Itoa(port))
-	dialer := net.Dialer{Timeout: m.DialTimeout}
-	sshConn, err := dialer.DialContext(r.Context(), "tcp", target)
-	if err != nil {
-		http.Error(w, "upstream SSH connection failed", http.StatusBadGateway)
-		return fmt.Errorf("dial %q: %w", target, err)
-	}
-
+	// Upgrade and verify Origin BEFORE dialing target SSH so cross-site
+	// requests cannot trigger outbound TCP connections.
 	upgrader := websocket.Upgrader{
 		HandshakeTimeout: m.DialTimeout,
 		Subprotocols:     []string{"ssh"},
@@ -87,8 +81,20 @@ func (m *Manager) ServeConnect(w http.ResponseWriter, r *http.Request, host stri
 	}
 	wsConn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
-		_ = sshConn.Close()
 		return fmt.Errorf("websocket upgrade: %w", err)
+	}
+
+	target := net.JoinHostPort(host, strconv.Itoa(port))
+	dialer := net.Dialer{Timeout: m.DialTimeout}
+	sshConn, err := dialer.DialContext(r.Context(), "tcp", target)
+	if err != nil {
+		_ = wsConn.WriteControl(
+			websocket.CloseMessage,
+			websocket.FormatCloseMessage(websocket.CloseInternalServerErr, "upstream SSH connection failed"),
+			time.Now().Add(wsWriteTimeout),
+		)
+		_ = wsConn.Close()
+		return fmt.Errorf("dial %q: %w", target, err)
 	}
 
 	sess, err := NewSession(sshConn, RoleServer)

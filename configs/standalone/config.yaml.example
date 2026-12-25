@@ -1,14 +1,14 @@
 # Standalone gatekeeper configuration (recommended — no reverse proxy).
 #
 # Listener ports:
-#   - 8443: HTTPS browser / OIDC (/cookie, /oidc/callback) + gated /v4/connect + localhost observability
+#   - 8443: HTTPS browser / OIDC (/cookie, /auth/login, /auth/callback) + gated /v4/connect + localhost observability
 #   - 8022: Dedicated X.509 mTLS listener (/cookie) for gatekeeper-client
 #   - 8080: Plain-HTTP ACME HTTP-01 listener (NOT started unless acme.challenge_type is "http-01")
 
 server:
   listen_addr: ":8443"
   mtls_listen_addr: ":8022"
-  relay_endpoint: "relay.example.org:443"
+  relay_endpoint: "https://relay.example.org"
   max_session_age: "16h"
   dial_timeout: "10s"
 

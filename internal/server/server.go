@@ -57,7 +57,11 @@ func (s *Server) clientIP(r *http.Request) string {
 
 func (s *Server) relayEndpoint(r *http.Request) string {
 	if s.Config != nil && s.Config.Server.RelayEndpoint != "" {
-		return strings.TrimRight(s.Config.Server.RelayEndpoint, "/")
+		ep := strings.TrimRight(s.Config.Server.RelayEndpoint, "/")
+		if !strings.Contains(ep, "://") {
+			ep = "https://" + ep
+		}
+		return ep
 	}
 	host := r.Host
 	if s.Proxy != nil {

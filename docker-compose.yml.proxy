@@ -29,7 +29,7 @@ services:
       - gatekeeper-acme:/var/lib/gatekeeper/acme
     labels:
       - "traefik.enable=true"
-      - "traefik.http.routers.gatekeeper.rule=Host(`gatekeeper.example.org`)"
+      - "traefik.http.routers.gatekeeper.rule=Host(`relay.example.org`)"
       - "traefik.http.routers.gatekeeper.entrypoints=websecure"
       - "traefik.http.routers.gatekeeper.tls=true"
       - "traefik.http.services.gatekeeper.loadbalancer.server.scheme=https"

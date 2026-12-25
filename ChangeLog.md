@@ -10,6 +10,7 @@ All notable changes to `gatekeeper` are documented in this file.
 ### Fixed
 - `cmd/gatekeeper`: load `caStore.Refresh(ctx)` synchronously at startup before listening on `:8022` (previously waited for the first 6h refresh tick), remove redundant `go` around `StartRefreshLoop`, and wire `acmeMgr.SetReloader(reloader)` after first-time ACME issuance.
 - `internal/tlsx`: fail closed in `CAStore.GetConfigForClient` if the CA pool is `nil`.
+- `internal/auth`: use HTTP Basic Auth (`client_secret_basic`) on the OIDC token endpoint by default when `ClientSecret` is set (falling back to `client_secret_post` only if discovery advertises `client_secret_post` without `client_secret_basic`), fixing `401` rejections from IdPs like Keymaster.
 
 ## [0.1.0] - 2026-12-25
 

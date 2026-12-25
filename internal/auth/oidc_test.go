@@ -63,6 +63,11 @@ func TestOIDCProvider_PKCEAndUserInfo(t *testing.T) {
 		}}})
 	})
 	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		user, pass, ok := r.BasicAuth()
+		if !ok || user != "gatekeeper" || pass != "test-secret" {
+			http.Error(w, "invalid client auth", http.StatusUnauthorized)
+			return
+		}
 		_ = r.ParseForm()
 		sum := sha256.Sum256([]byte(r.Form.Get("code_verifier")))
 		if base64.RawURLEncoding.EncodeToString(sum[:]) != lastChallenge {
@@ -97,7 +102,7 @@ func TestOIDCProvider_PKCEAndUserInfo(t *testing.T) {
 	defer srv.Close()
 
 	p, err := NewOIDCProvider(context.Background(), OIDCConfig{
-		IssuerURL: srv.URL, ClientID: "gatekeeper", RedirectURI: "https://relay/oidc/callback", HTTPClient: srv.Client(),
+		IssuerURL: srv.URL, ClientID: "gatekeeper", ClientSecret: "test-secret", RedirectURI: "https://relay/oidc/callback", HTTPClient: srv.Client(),
 	})
 	if err != nil {
 		t.Fatalf("NewOIDCProvider() error = %v", err)

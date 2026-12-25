@@ -53,11 +53,12 @@ type OIDCConfig struct {
 
 // DiscoveryDoc holds standard OIDC discovery metadata.
 type DiscoveryDoc struct {
-	Issuer                string `json:"issuer"`
-	AuthorizationEndpoint string `json:"authorization_endpoint"`
-	TokenEndpoint         string `json:"token_endpoint"`
-	UserInfoEndpoint      string `json:"userinfo_endpoint"`
-	JWKSURI               string `json:"jwks_uri"`
+	Issuer                            string   `json:"issuer"`
+	AuthorizationEndpoint             string   `json:"authorization_endpoint"`
+	TokenEndpoint                     string   `json:"token_endpoint"`
+	UserInfoEndpoint                  string   `json:"userinfo_endpoint"`
+	JWKSURI                           string   `json:"jwks_uri"`
+	TokenEndpointAuthMethodsSupported []string `json:"token_endpoint_auth_methods_supported"`
 }
 
 // OIDCIdentity holds verified identity claims from an ID token or userinfo call.
@@ -248,17 +249,23 @@ func (p *OIDCProvider) HandleCallback(ctx context.Context, code, state string) (
 		"grant_type":    {"authorization_code"},
 		"code":          {code},
 		"redirect_uri":  {pa.redirectURI},
-		"client_id":     {p.cfg.ClientID},
 		"code_verifier": {pa.codeVerifier},
 	}
-	if p.cfg.ClientSecret != "" {
-		form.Set("client_secret", p.cfg.ClientSecret)
+	useBasic := p.cfg.ClientSecret != "" && !p.prefersClientSecretPost()
+	if !useBasic {
+		form.Set("client_id", p.cfg.ClientID)
+		if p.cfg.ClientSecret != "" {
+			form.Set("client_secret", p.cfg.ClientSecret)
+		}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.disc.TokenEndpoint, strings.NewReader(form.Encode()))
 	if err != nil {
 		return nil, "", err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if useBasic {
+		req.SetBasicAuth(p.cfg.ClientID, p.cfg.ClientSecret)
+	}
 	resp, err := p.httpClient.Do(req)
 	if err != nil {
 		return nil, "", fmt.Errorf("token exchange: %w", err)
@@ -284,6 +291,22 @@ func (p *OIDCProvider) HandleCallback(ctx context.Context, code, state string) (
 	}
 	ident.AccessToken = tokenResp.AccessToken
 	return ident, pa.returnTo, nil
+}
+
+func (p *OIDCProvider) prefersClientSecretPost() bool {
+	if len(p.disc.TokenEndpointAuthMethodsSupported) == 0 {
+		return false
+	}
+	hasPost := false
+	for _, m := range p.disc.TokenEndpointAuthMethodsSupported {
+		if m == "client_secret_basic" {
+			return false
+		}
+		if m == "client_secret_post" {
+			hasPost = true
+		}
+	}
+	return hasPost
 }
 
 // VerifyUserInfo validates an OIDC access token against the issuer's userinfo

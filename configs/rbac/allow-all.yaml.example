@@ -1,0 +1,7 @@
+# Allow-all RBAC policy: any authenticated user may connect to any host on port 22.
+allowed_ports:
+  - 22
+
+rules:
+  - subjects: ["*"]
+    targets: ["*"]

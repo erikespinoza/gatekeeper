@@ -1,0 +1,22 @@
+# Regular LDAP user groups + host globs (allow-only, default-deny).
+# Supports posixGroup (memberUid), groupOfNames (member), and groupOfUniqueNames (uniqueMember).
+# All LDAP groups are auto-prefixed with "ldap-" (banned in static definitions).
+
+allowed_ports:
+  - 22
+
+ldap:
+  url: "ldaps://ldap.example.org:636"
+  base_dn: "dc=example,dc=org"
+  auth_bind_user: "cn=gatekeeper-ro,ou=ServiceAccounts,dc=example,dc=org"
+  bind_password_env: "LDAP_BIND_PASSWORD"
+  timeout: "10s"
+  # Optional private CA (uses system ca-certificates when omitted):
+  # ca_cert_file: "/etc/gatekeeper/certs/ldap-ca.pem"
+  group_base_dn: "ou=Groups,dc=example,dc=org"
+
+rules:
+  - subjects: ["@ldap-dev"]
+    targets: ["*.dev.example.com"]
+  - subjects: ["@ldap-ops"]
+    targets: ["*.example.com"]

@@ -1,0 +1,16 @@
+# Active/standby gatekeeper-client configuration (~/.gatekeeper/config.yml).
+# Every active server is tried (in round-robin order) before any backup server.
+
+servers:
+  - "relay-primary-1.example.org:8022"
+  - "relay-primary-2.example.org:8022"
+
+backup_servers:
+  - "relay-dr-1.example.org:8022"
+  - "relay-dr-2.example.org:8022"
+
+timeout: "5s"
+
+tls:
+  cert_file: "~/.ssl/keymaster.cert"
+  key_file: "~/.ssl/keymaster.key"

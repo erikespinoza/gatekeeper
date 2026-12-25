@@ -1,0 +1,19 @@
+# Standard gatekeeper-client configuration (~/.gatekeeper/config.yml).
+# Run `gatekeeper-client` with no flags to generate this interactively.
+#
+# ~/.ssh/config:
+#   Host *.example.org
+#     ProxyCommand gatekeeper-client -host %h -port %p
+
+# Active server pool (tried in round-robin order).
+servers:
+  - "relay1.example.org:8022"
+  - "relay2.example.org:8022"
+
+timeout: "5s"
+
+tls:
+  cert_file: "~/.ssl/keymaster.cert"
+  key_file: "~/.ssl/keymaster.key"
+  # root_ca_certs:
+  #   - "/etc/ssl/certs/ca-certificates.crt"

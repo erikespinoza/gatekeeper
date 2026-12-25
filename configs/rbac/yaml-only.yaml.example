@@ -1,0 +1,28 @@
+# Pure YAML allow-only, default-deny RBAC policy.
+# Reserved prefixes (BANNED in static `users`/`targets`):
+#   - "oidc-" is auto-prepended to OIDC claim groups (e.g., "ops" -> "@oidc-ops").
+#   - "ldap-" is auto-prepended to LDAP groups/netgroups.
+
+allowed_ports:
+  - 22
+
+users:
+  eespinoza:
+    groups: ["ops", "dev"]
+  alice:
+    groups: ["dev"]
+
+targets:
+  prod-servers:
+    - "*.prod.example.org"
+  dev-servers:
+    - "*.dev.example.org"
+
+rules:
+  - subjects: ["@ops"]
+    targets: ["@prod-servers"]
+  - subjects: ["@oidc-sre"]
+    targets: ["@prod-servers"]
+  - subjects: ["@dev"]
+    targets: ["@dev-servers"]
+    ports: [22, 2222]

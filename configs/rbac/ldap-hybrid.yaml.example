@@ -1,0 +1,37 @@
+# Hybrid RBAC policy combining static YAML, OIDC claim groups ("oidc-"),
+# regular LDAP user groups ("ldap-"), and RFC 2307 LDAP netgroups ("ldap-").
+# Allow-only, default-deny. Reserved prefixes ("oidc-", "ldap-") are banned
+# in static `users`/`targets` definitions.
+
+allowed_ports:
+  - 22
+
+users:
+  breakglass:
+    groups: ["emergency"]
+
+targets:
+  staging:
+    - "*.staging.example.org"
+
+ldap:
+  url: "ldaps://ldap.example.org:636"
+  base_dn: "dc=example,dc=org"
+  auth_bind_user: "cn=gatekeeper-ro,ou=ServiceAccounts,dc=example,dc=org"
+  bind_password_env: "LDAP_BIND_PASSWORD"
+  timeout: "10s"
+  # ca_cert_file: "/etc/gatekeeper/certs/ldap-ca.pem"
+  group_base_dn: "ou=Groups,dc=example,dc=org"
+  user_netgroup_dn: "ou=Netgroup,dc=example,dc=org"
+  host_netgroup_dn: "ou=Netgroup,dc=example,dc=org"
+
+rules:
+  - subjects: ["@emergency"]
+    targets: ["*"]
+  - subjects: ["@oidc-sre"]
+    targets: ["@staging"]
+  - subjects: ["@ldap-dev"]
+    targets: ["*.dev.example.com"]
+    ports: [22, 2222]
+  - subjects: ["@ldap-ssh-admins"]
+    targets: ["@ldap-prod-netgroup"]

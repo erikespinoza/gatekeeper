@@ -1,0 +1,39 @@
+# Reverse-proxy gatekeeper deployment (Traefik + ACME DNS-01).
+# NOTE: Direct standalone deployment (docker-compose.yml) is preferred to limit
+# blast radius. Use this only when an existing reverse proxy is required.
+
+services:
+  gatekeeper:
+    build: .
+    image: gatekeeper:latest
+    container_name: gatekeeper
+    user: "65532:65532"
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    ports:
+      # Direct X.509 mTLS listener (never terminate mTLS at the reverse proxy)
+      - "8022:8022"
+    environment:
+      - OIDC_CLIENT_SECRET=${OIDC_CLIENT_SECRET:-}
+      - ACME_EAB_KID=${ACME_EAB_KID:-}
+      - ACME_EAB_HMAC_KEY=${ACME_EAB_HMAC_KEY:-}
+      - CF_DNS_API_TOKEN=${CF_DNS_API_TOKEN:-}
+      - LDAP_BIND_PASSWORD=${LDAP_BIND_PASSWORD:-}
+    volumes:
+      - ./configs/proxy/config.yaml:/etc/gatekeeper/config.yaml:ro
+      - ./configs/rbac/yaml-only.yaml:/etc/gatekeeper/rbac.yaml:ro
+      - gatekeeper-acme:/var/lib/gatekeeper/acme
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.gatekeeper.rule=Host(`gatekeeper.example.org`)"
+      - "traefik.http.routers.gatekeeper.entrypoints=websecure"
+      - "traefik.http.routers.gatekeeper.tls=true"
+      - "traefik.http.services.gatekeeper.loadbalancer.server.scheme=https"
+      - "traefik.http.services.gatekeeper.loadbalancer.server.port=8443"
+
+volumes:
+  gatekeeper-acme:

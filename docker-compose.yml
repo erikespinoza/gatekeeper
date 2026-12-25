@@ -1,0 +1,35 @@
+# Standalone gatekeeper deployment (recommended: minimal blast radius).
+# Uses built-in ACME HTTP-01 on unprivileged port 8080 mapped from host port 80.
+# For DNS-01 or reverse-proxy deployments, see docker-compose.yml.proxy.
+
+services:
+  gatekeeper:
+    build: .
+    image: gatekeeper:latest
+    container_name: gatekeeper
+    user: "65532:65532"
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    ports:
+      # ACME HTTP-01 validation (unprivileged :8080 inside container)
+      - "80:8080"
+      # Browser/OIDC + /v4/connect WebSocket listener
+      - "443:8443"
+      # Dedicated X.509 mTLS listener for gatekeeper-client
+      - "8022:8022"
+    environment:
+      - OIDC_CLIENT_SECRET=${OIDC_CLIENT_SECRET:-}
+      - ACME_EAB_KID=${ACME_EAB_KID:-}
+      - ACME_EAB_HMAC_KEY=${ACME_EAB_HMAC_KEY:-}
+      - LDAP_BIND_PASSWORD=${LDAP_BIND_PASSWORD:-}
+    volumes:
+      - ./configs/standalone/config.yaml:/etc/gatekeeper/config.yaml:ro
+      - ./configs/rbac/yaml-only.yaml:/etc/gatekeeper/rbac.yaml:ro
+      - gatekeeper-acme:/var/lib/gatekeeper/acme
+
+volumes:
+  gatekeeper-acme:

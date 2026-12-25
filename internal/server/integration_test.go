@@ -1,0 +1,248 @@
+package server
+
+import (
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"io"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"github.com/erikespinoza/gatekeeper/internal/audit"
+	"github.com/erikespinoza/gatekeeper/internal/auth"
+	"github.com/erikespinoza/gatekeeper/internal/authz"
+	"github.com/erikespinoza/gatekeeper/internal/config"
+	"github.com/erikespinoza/gatekeeper/internal/httpx"
+	"github.com/erikespinoza/gatekeeper/internal/relayv4"
+	"github.com/erikespinoza/gatekeeper/internal/tlsx"
+)
+
+func testCerts(t *testing.T) (caPool *x509.CertPool, serverCert, clientCert tls.Certificate) {
+	t.Helper()
+	now := time.Now()
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "test-ca"},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(24 * time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caCert, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caPool = x509.NewCertPool()
+	caPool.AddCert(caCert)
+
+	makeLeaf := func(serial int64, cn string, eku x509.ExtKeyUsage, ips []net.IP) tls.Certificate {
+		k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tmpl := &x509.Certificate{
+			SerialNumber: big.NewInt(serial),
+			Subject:      pkix.Name{CommonName: cn},
+			IPAddresses:  ips,
+			NotBefore:    now.Add(-time.Hour),
+			NotAfter:     now.Add(2 * time.Hour),
+			KeyUsage:     x509.KeyUsageDigitalSignature,
+			ExtKeyUsage:  []x509.ExtKeyUsage{eku},
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, caCert, &k.PublicKey, caKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: k}
+	}
+
+	serverCert = makeLeaf(2, "127.0.0.1", x509.ExtKeyUsageServerAuth, []net.IP{net.ParseIP("127.0.0.1")})
+	clientCert = makeLeaf(3, "alice", x509.ExtKeyUsageClientAuth, nil)
+	return caPool, serverCert, clientCert
+}
+
+func TestEndToEnd_MTLS_RBAC_RelayV4(t *testing.T) {
+	caPool, serverCert, clientCert := testCerts(t)
+
+	// Start loopback TCP echo server (simulating sshd).
+	echoLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer echoLn.Close()
+	go func() {
+		for {
+			c, err := echoLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				_, _ = io.Copy(conn, conn)
+			}(c)
+		}
+	}()
+	echoHost, echoPortStr, _ := net.SplitHostPort(echoLn.Addr().String())
+	echoPort, _ := strconv.Atoi(echoPortStr)
+
+	pol, err := authz.ParsePolicy([]byte(`
+allowed_ports: [` + echoPortStr + `]
+users:
+  alice:
+    groups: ["dev"]
+rules:
+  - subjects: ["@dev"]
+    targets: ["127.0.0.1"]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	az, err := authz.NewAuthorizer(pol, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var auditBuf bytes.Buffer
+	metrics := &httpx.Metrics{}
+	cfg := config.Defaults()
+	allowlist, _ := httpx.ParseAllowlist(nil)
+
+	srv := &Server{
+		Config:     cfg,
+		Sessions:   auth.NewSessionStore(),
+		Authorizer: az,
+		Relay:      relayv4.NewManager(10, time.Minute, 5*time.Second),
+		Audit:      audit.New(&auditBuf),
+		Metrics:    metrics,
+		Allowlist:  allowlist,
+		Ready:      func() bool { return true },
+	}
+
+	mainSrv := httptest.NewUnstartedServer(srv.MainHandler())
+	mainTLS := tlsx.NewServerConfig(tls.NoClientCert, nil)
+	mainTLS.Certificates = []tls.Certificate{serverCert}
+	mainSrv.TLS = mainTLS
+	mainSrv.StartTLS()
+	defer mainSrv.Close()
+	cfg.Server.RelayEndpoint = mainSrv.URL
+
+	mtlsSrv := httptest.NewUnstartedServer(srv.MTLSHandler())
+	mtlsTLS := tlsx.NewServerConfig(tls.RequireAndVerifyClientCert, caPool)
+	mtlsTLS.Certificates = []tls.Certificate{serverCert}
+	mtlsSrv.TLS = mtlsTLS
+	mtlsSrv.StartTLS()
+	defer mtlsSrv.Close()
+
+	// 1. Obtain session via mTLS /cookie.
+	clientTLS := tlsx.NewClientConfig(caPool)
+	clientTLS.Certificates = []tls.Certificate{clientCert}
+	httpClient := &http.Client{
+		Timeout:   5 * time.Second,
+		Transport: &http.Transport{TLSClientConfig: clientTLS},
+	}
+	resp, err := httpClient.Get(mtlsSrv.URL + "/cookie")
+	if err != nil {
+		t.Fatalf("mTLS /cookie failed: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("/cookie status = %d, want 200", resp.StatusCode)
+	}
+	var cr cookieResponse
+	if err := json.NewDecoder(resp.Body).Decode(&cr); err != nil {
+		t.Fatalf("decode /cookie: %v", err)
+	}
+	if cr.Identity != "alice" || cr.SessionID == "" {
+		t.Fatalf("unexpected cookie response: %+v", cr)
+	}
+
+	// 2. Verify RBAC denies disallowed host.
+	u, _ := url.Parse(mainSrv.URL)
+	u.Scheme = "wss"
+	u.Path = "/v4/connect"
+	u.RawQuery = "host=forbidden.example.org&port=" + echoPortStr
+	dialer := websocket.Dialer{
+		TLSClientConfig:  clientTLS,
+		HandshakeTimeout: 5 * time.Second,
+		Subprotocols:     []string{"ssh"},
+	}
+	hdr := http.Header{"X-Gatekeeper-Session": {cr.SessionID}}
+	if _, wsResp, err := dialer.Dial(u.String(), hdr); err == nil || wsResp == nil || wsResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for disallowed host, got err=%v resp=%v", err, wsResp)
+	}
+
+	// 3. Verify RBAC allows loopback echo and round-trips payload over corp-relay-v4.
+	u.RawQuery = "host=" + echoHost + "&port=" + strconv.Itoa(echoPort)
+	ws, _, err := dialer.Dial(u.String(), hdr)
+	if err != nil {
+		t.Fatalf("allowed /v4/connect dial failed: %v", err)
+	}
+	defer ws.Close()
+
+	// Read CONNECT_SUCCESS, send DATA, read echoed DATA.
+	_, raw, err := ws.ReadMessage()
+	if err != nil {
+		t.Fatalf("read CONNECT_SUCCESS: %v", err)
+	}
+	cmd, err := relayv4.Unmarshal(raw)
+	if err != nil {
+		t.Fatalf("unmarshal CONNECT_SUCCESS: %v", err)
+	}
+	if cmd.Tag() != relayv4.TagConnectSuccess {
+		t.Fatalf("got tag %v, want CONNECT_SUCCESS", cmd.Tag())
+	}
+
+	var buf bytes.Buffer
+	if err := relayv4.Data([]byte("hello-gatekeeper")).Write(&buf); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.WriteMessage(websocket.BinaryMessage, buf.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	var echoCmd relayv4.Command
+	for {
+		_, raw, err = ws.ReadMessage()
+		if err != nil {
+			t.Fatalf("read echoed DATA: %v", err)
+		}
+		echoCmd, err = relayv4.Unmarshal(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if echoCmd.Tag() == relayv4.TagAck {
+			continue
+		}
+		break
+	}
+	dataCmd, ok := echoCmd.(relayv4.Data)
+	if !ok || string(dataCmd) != "hello-gatekeeper" {
+		t.Fatalf("unexpected echo: %#v", echoCmd)
+	}
+
+	if metrics.AuthSuccessMTLS.Load() != 1 || metrics.AuthzAllow.Load() != 1 || metrics.AuthzDeny.Load() != 1 {
+		t.Fatalf("unexpected metrics: mtls=%d allow=%d deny=%d",
+			metrics.AuthSuccessMTLS.Load(), metrics.AuthzAllow.Load(), metrics.AuthzDeny.Load())
+	}
+}

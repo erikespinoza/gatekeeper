@@ -1,0 +1,388 @@
+// Package server wires gatekeeper's HTTP, mTLS, OIDC, RBAC, audit,
+// observability, and corp-relay-v4 WebSocket handlers into a single daemon.
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/netip"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/erikespinoza/gatekeeper/internal/audit"
+	"github.com/erikespinoza/gatekeeper/internal/auth"
+	"github.com/erikespinoza/gatekeeper/internal/authz"
+	"github.com/erikespinoza/gatekeeper/internal/config"
+	"github.com/erikespinoza/gatekeeper/internal/httpx"
+	"github.com/erikespinoza/gatekeeper/internal/relayv4"
+)
+
+// Server serves both the main HTTPS listener (:8443) and dedicated mTLS
+// listener (:8022) in-process.
+type Server struct {
+	Config     *config.Config
+	Sessions   *auth.SessionStore
+	OIDC       *auth.OIDCProvider
+	Authorizer *authz.Authorizer
+	Relay      *relayv4.Manager
+	Audit      *audit.Logger
+	Metrics    *httpx.Metrics
+	Proxy      *httpx.ProxyConfig
+	Allowlist  []netip.Prefix
+	Ready      func() bool
+	now        func() time.Time
+}
+
+type cookieResponse struct {
+	Endpoint  string `json:"endpoint"`
+	SessionID string `json:"session_id"`
+	Identity  string `json:"identity"`
+}
+
+func (s *Server) currentTime() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
+}
+
+func (s *Server) clientIP(r *http.Request) string {
+	if s.Proxy != nil {
+		return s.Proxy.ClientIP(r)
+	}
+	return r.RemoteAddr
+}
+
+func (s *Server) relayEndpoint(r *http.Request) string {
+	if s.Config != nil && s.Config.Server.RelayEndpoint != "" {
+		return strings.TrimRight(s.Config.Server.RelayEndpoint, "/")
+	}
+	host := r.Host
+	if s.Proxy != nil {
+		host = s.Proxy.Host(r)
+	}
+	return "https://" + host
+}
+
+// MainHandler builds the HTTP handler for the main HTTPS listener (:8443).
+func (s *Server) MainHandler() http.Handler {
+	mux := http.NewServeMux()
+	httpx.RegisterObservability(mux, s.Allowlist, s.Ready, s.Metrics)
+
+	mux.HandleFunc("/auth/login", s.handleOIDCLogin)
+	mux.HandleFunc("/auth/callback", s.handleOIDCCallback)
+	mux.HandleFunc("/cookie", s.handleMainCookie)
+	mux.HandleFunc("/v4/connect", s.handleV4Connect)
+	return mux
+}
+
+// MTLSHandler builds the HTTP handler for the dedicated X.509 mTLS listener (:8022).
+func (s *Server) MTLSHandler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/cookie", s.handleMTLSCookie)
+	return mux
+}
+
+func (s *Server) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
+	if s.Metrics != nil {
+		s.Metrics.RequestsTotal.Add(1)
+	}
+	if s.OIDC == nil {
+		http.Error(w, "oidc not configured", http.StatusNotFound)
+		return
+	}
+	returnTo := auth.SanitizeReturnTo(r.URL.Query().Get("next"))
+	redirectURI := s.Config.OIDC.RedirectURI
+	if redirectURI == "" {
+		redirectURI = s.relayEndpoint(r) + "/auth/callback"
+	}
+	authURL, err := s.OIDC.StartAuth(returnTo, redirectURI)
+	if err != nil {
+		if s.Metrics != nil {
+			s.Metrics.AuthFailureOIDC.Add(1)
+		}
+		http.Error(w, "failed to start oidc login", http.StatusInternalServerError)
+		return
+	}
+	http.Redirect(w, r, authURL, http.StatusFound)
+}
+
+func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
+	if s.Metrics != nil {
+		s.Metrics.RequestsTotal.Add(1)
+	}
+	if s.OIDC == nil {
+		http.Error(w, "oidc not configured", http.StatusNotFound)
+		return
+	}
+	code := r.URL.Query().Get("code")
+	state := r.URL.Query().Get("state")
+	id, returnTo, err := s.OIDC.HandleCallback(r.Context(), code, state)
+	if err != nil {
+		if s.Metrics != nil {
+			s.Metrics.AuthFailureOIDC.Add(1)
+		}
+		s.logAudit(audit.Event{
+			AuthMethod: "oidc",
+			SourceIP:   s.clientIP(r),
+			Outcome:    "failure",
+			Detail:     err.Error(),
+		})
+		http.Error(w, "authentication failed", http.StatusUnauthorized)
+		return
+	}
+
+	now := s.currentTime().UTC()
+	sess := auth.Session{
+		Identity:   id.Subject,
+		AuthMethod: "oidc",
+		Email:      id.Email,
+		Groups:     id.Groups,
+		CreatedAt:  now,
+	}
+	if s.Config != nil && s.Config.OIDC.VerifyUserInfoOnConnect {
+		// Validate against userinfo on every new /v4/connect; ignore oidc.session_ttl.
+		sess.AccessToken = id.AccessToken
+	} else {
+		ttl := auth.DefaultOIDCSessionTTL
+		if s.Config != nil && s.Config.OIDC.SessionTTL > 0 {
+			ttl = s.Config.OIDC.SessionTTL
+		}
+		exp := now.Add(ttl)
+		if !id.ExpiresAt.IsZero() && id.ExpiresAt.Before(exp) {
+			exp = id.ExpiresAt
+		}
+		sess.ExpiresAt = exp
+	}
+
+	created, err := s.Sessions.Create(sess)
+	if err != nil {
+		http.Error(w, "failed to create session", http.StatusInternalServerError)
+		return
+	}
+	if s.Metrics != nil {
+		s.Metrics.AuthSuccessOIDC.Add(1)
+		s.Metrics.ActiveSessions.Store(int64(s.Sessions.Count()))
+	}
+	s.logAudit(audit.Event{
+		Identity:   created.Identity,
+		AuthMethod: "oidc",
+		SourceIP:   s.clientIP(r),
+		Outcome:    "success",
+	})
+	setSessionCookie(w, created)
+	http.Redirect(w, r, auth.SanitizeReturnTo(returnTo), http.StatusFound)
+}
+
+func (s *Server) handleMTLSCookie(w http.ResponseWriter, r *http.Request) {
+	if s.Metrics != nil {
+		s.Metrics.RequestsTotal.Add(1)
+	}
+	now := s.currentTime().UTC()
+	ident, err := auth.ValidateClientCert(r.TLS, now)
+	if err != nil {
+		if s.Metrics != nil {
+			s.Metrics.AuthFailureMTLS.Add(1)
+		}
+		s.logAudit(audit.Event{
+			AuthMethod: "mtls",
+			SourceIP:   s.clientIP(r),
+			Outcome:    "failure",
+			Detail:     err.Error(),
+		})
+		http.Error(w, "client certificate rejected", http.StatusUnauthorized)
+		return
+	}
+
+	maxTTL := auth.DefaultMTLSMaxTTL
+	if s.Config != nil && s.Config.Server.MaxSessionAge > 0 {
+		maxTTL = s.Config.Server.MaxSessionAge
+	}
+	ttl := auth.MTLSTTL(maxTTL, ident.NotAfter, now)
+	if ttl <= 0 {
+		http.Error(w, "client certificate expired", http.StatusUnauthorized)
+		return
+	}
+	created, err := s.Sessions.Create(auth.Session{
+		Identity:   ident.Username,
+		AuthMethod: "mtls",
+		CreatedAt:  now,
+		ExpiresAt:  now.Add(ttl),
+	})
+	if err != nil {
+		http.Error(w, "failed to create session", http.StatusInternalServerError)
+		return
+	}
+	if s.Metrics != nil {
+		s.Metrics.AuthSuccessMTLS.Add(1)
+		s.Metrics.ActiveSessions.Store(int64(s.Sessions.Count()))
+	}
+	s.logAudit(audit.Event{
+		Identity:   created.Identity,
+		AuthMethod: "mtls",
+		SourceIP:   s.clientIP(r),
+		Outcome:    "success",
+	})
+	setSessionCookie(w, created)
+	writeJSON(w, http.StatusOK, cookieResponse{
+		Endpoint:  s.relayEndpoint(r),
+		SessionID: created.ID,
+		Identity:  created.Identity,
+	})
+}
+
+func (s *Server) handleMainCookie(w http.ResponseWriter, r *http.Request) {
+	if s.Metrics != nil {
+		s.Metrics.RequestsTotal.Add(1)
+	}
+	sess, err := s.lookupSession(r)
+	if err != nil {
+		if s.OIDC != nil && r.URL.Query().Get("ext") != "" {
+			http.Redirect(w, r, "/auth/login?next="+r.URL.RequestURI(), http.StatusFound)
+			return
+		}
+		http.Error(w, "authentication required", http.StatusUnauthorized)
+		return
+	}
+	writeJSON(w, http.StatusOK, cookieResponse{
+		Endpoint:  s.relayEndpoint(r),
+		SessionID: sess.ID,
+		Identity:  sess.Identity,
+	})
+}
+
+func (s *Server) handleV4Connect(w http.ResponseWriter, r *http.Request) {
+	if s.Metrics != nil {
+		s.Metrics.RequestsTotal.Add(1)
+	}
+	sess, err := s.lookupSession(r)
+	if err != nil {
+		http.Error(w, "authentication required", http.StatusUnauthorized)
+		return
+	}
+
+	if sess.AuthMethod == "oidc" && s.Config != nil && s.Config.OIDC.VerifyUserInfoOnConnect {
+		if s.OIDC == nil {
+			http.Error(w, "oidc verifier unavailable", http.StatusUnauthorized)
+			return
+		}
+		refreshed, err := s.OIDC.VerifyUserInfo(r.Context(), sess.AccessToken)
+		if err != nil {
+			s.Sessions.Delete(sess.ID)
+			s.logAudit(audit.Event{
+				Identity:   sess.Identity,
+				AuthMethod: sess.AuthMethod,
+				SourceIP:   s.clientIP(r),
+				Outcome:    "failure",
+				Detail:     "userinfo rejected: " + err.Error(),
+			})
+			http.Error(w, "session revoked or expired", http.StatusUnauthorized)
+			return
+		}
+		if refreshed != nil && len(refreshed.Groups) > 0 {
+			sess.Groups = refreshed.Groups
+		}
+	}
+
+	host := strings.TrimSpace(r.URL.Query().Get("host"))
+	portStr := strings.TrimSpace(r.URL.Query().Get("port"))
+	port, err := strconv.Atoi(portStr)
+	if host == "" || err != nil || port < 1 || port > 65535 {
+		http.Error(w, "invalid host or port", http.StatusBadRequest)
+		return
+	}
+	target := fmt.Sprintf("%s:%d", host, port)
+
+	if s.Authorizer == nil {
+		http.Error(w, "authorizer unavailable", http.StatusForbidden)
+		return
+	}
+	dec, err := s.Authorizer.Authorize(r.Context(), authz.Request{
+		Identity:        sess.Identity,
+		Email:           sess.Email,
+		OIDCGroupClaims: sess.Groups,
+		TargetHost:      host,
+		TargetPort:      port,
+	})
+	if err != nil || !dec.Allowed {
+		if s.Metrics != nil {
+			s.Metrics.AuthzDeny.Add(1)
+		}
+		detail := dec.Reason
+		if err != nil {
+			detail = err.Error()
+		}
+		s.logAudit(audit.Event{
+			Identity:   sess.Identity,
+			AuthMethod: sess.AuthMethod,
+			SourceIP:   s.clientIP(r),
+			Target:     target,
+			Outcome:    "deny",
+			Detail:     detail,
+		})
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+
+	if s.Metrics != nil {
+		s.Metrics.AuthzAllow.Add(1)
+	}
+	s.logAudit(audit.Event{
+		Identity:   sess.Identity,
+		AuthMethod: sess.AuthMethod,
+		SourceIP:   s.clientIP(r),
+		Target:     target,
+		Outcome:    "allow",
+	})
+
+	_ = s.Relay.ServeConnect(w, r, host, port, func(req *http.Request) bool {
+		origin := req.Header.Get("Origin")
+		if origin == "" {
+			return true
+		}
+		return strings.Contains(origin, req.Host) || strings.HasPrefix(origin, "chrome-extension://")
+	})
+}
+
+func (s *Server) lookupSession(r *http.Request) (auth.Session, error) {
+	if s.Sessions == nil {
+		return auth.Session{}, auth.ErrSessionNotFound
+	}
+	if c, err := r.Cookie(auth.SessionCookieName); err == nil && c.Value != "" {
+		return s.Sessions.Get(c.Value)
+	}
+	if hdr := strings.TrimSpace(r.Header.Get("X-Gatekeeper-Session")); hdr != "" {
+		return s.Sessions.Get(hdr)
+	}
+	return auth.Session{}, auth.ErrSessionNotFound
+}
+
+func (s *Server) logAudit(ev audit.Event) {
+	if s.Audit != nil {
+		s.Audit.Log(ev)
+	}
+}
+
+func setSessionCookie(w http.ResponseWriter, sess auth.Session) {
+	c := &http.Cookie{
+		Name:     auth.SessionCookieName,
+		Value:    sess.ID,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   true,
+		SameSite: http.SameSiteLaxMode,
+	}
+	if !sess.ExpiresAt.IsZero() {
+		c.Expires = sess.ExpiresAt
+	}
+	http.SetCookie(w, c)
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}

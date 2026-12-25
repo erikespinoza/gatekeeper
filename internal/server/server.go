@@ -3,6 +3,7 @@
 package server
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -243,13 +244,18 @@ func (s *Server) handleMainCookie(w http.ResponseWriter, r *http.Request) {
 	if s.Metrics != nil {
 		s.Metrics.RequestsTotal.Add(1)
 	}
+	ext := strings.TrimSpace(r.URL.Query().Get("ext"))
 	sess, err := s.lookupSession(r)
 	if err != nil {
-		if s.OIDC != nil && r.URL.Query().Get("ext") != "" {
-			http.Redirect(w, r, "/auth/login?next="+r.URL.RequestURI(), http.StatusFound)
+		if s.OIDC != nil && ext != "" {
+			http.Redirect(w, r, "/auth/login?next="+url.QueryEscape(r.URL.RequestURI()), http.StatusFound)
 			return
 		}
 		http.Error(w, "authentication required", http.StatusUnauthorized)
+		return
+	}
+	if ext != "" {
+		s.handleNasshCookieResponse(w, r, ext)
 		return
 	}
 	writeJSON(w, http.StatusOK, cookieResponse{
@@ -257,6 +263,71 @@ func (s *Server) handleMainCookie(w http.ResponseWriter, r *http.Request) {
 		SessionID: sess.ID,
 		Identity:  sess.Identity,
 	})
+}
+
+func (s *Server) handleNasshCookieResponse(w http.ResponseWriter, r *http.Request, ext string) {
+	if s.Config == nil || !slices.Contains(s.Config.Server.AllowedExtensionIDs, ext) {
+		http.Error(w, "extension not allowed", http.StatusForbidden)
+		return
+	}
+	extPath, ok := sanitizeExtensionPath(r.URL.Query().Get("path"))
+	if !ok {
+		http.Error(w, "invalid extension path", http.StatusBadRequest)
+		return
+	}
+	epURL, err := url.Parse(s.relayEndpoint(r))
+	if err != nil || epURL.Host == "" {
+		http.Error(w, "invalid relay endpoint", http.StatusInternalServerError)
+		return
+	}
+	endpoint := epURL.Host
+	version := strings.TrimSpace(r.URL.Query().Get("version"))
+	method := strings.TrimSpace(r.URL.Query().Get("method"))
+
+	if version == "2" {
+		payload, err := json.Marshal(struct {
+			Endpoint string `json:"endpoint"`
+		}{Endpoint: endpoint})
+		if err != nil {
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		if method == "direct" {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(")]}'\n"))
+			_, _ = w.Write(payload)
+			return
+		}
+		target := fmt.Sprintf("chrome-extension://%s/%s#%s", ext, extPath, base64.RawURLEncoding.EncodeToString(payload))
+		targetJSON, _ := json.Marshal(target)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprintf(w, "<!doctype html><script>window.location.replace(%s);</script>", targetJSON)
+		return
+	}
+
+	target := fmt.Sprintf("chrome-extension://%s/%s#%s", ext, extPath, endpoint)
+	http.Redirect(w, r, target, http.StatusFound)
+}
+
+func sanitizeExtensionPath(raw string) (string, bool) {
+	p := strings.TrimPrefix(strings.TrimSpace(raw), "/")
+	if p == "" || strings.Contains(p, "..") || strings.ContainsRune(p, '\\') {
+		return "", false
+	}
+	for i := 0; i < len(p); i++ {
+		if p[i] < 0x20 || p[i] == 0x7f {
+			return "", false
+		}
+	}
+	u, err := url.Parse(p)
+	if err != nil || u.Scheme != "" || u.Host != "" {
+		return "", false
+	}
+	return p, true
 }
 
 func (s *Server) handleV4Connect(w http.ResponseWriter, r *http.Request) {

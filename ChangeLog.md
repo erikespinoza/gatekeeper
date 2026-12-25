@@ -15,6 +15,7 @@ All notable changes to `gatekeeper` are documented in this file.
 - `internal/server`: replaced substring/wildcard WebSocket `Origin` check with exact `relay_endpoint` origin matching plus `server.allowed_extension_ids` allowlist (empty `Origin` allowed only for `mtls` sessions presenting `X-Gatekeeper-Session`).
 - `internal/server`: always replace session groups from OIDC `userinfo` responses on connect (including empty lists) so removed groups do not linger from the login-time ID token.
 - `internal/config`: strict boolean parsing (`"true"`/`"false"` only), required `https://` `server.relay_endpoint` when `mtls_listen_addr` is enabled, required `https://` `acme.directory_url`, and `gofmt` check in CI.
+- `internal/server`: implemented `nassh` `/cookie?ext=<id>&path=<path>` redirect contract (`version=2` `js-redirect`/`direct` with `)]}'` XSSI prefix, v1 `302` redirect), strict `ext` allowlist + path sanitization, and URL-encoded `/auth/login?next=...` redirects. (`/v4/reconnect` session resume is not yet implemented.)
 
 ## [0.1.0] - 2026-12-25
 

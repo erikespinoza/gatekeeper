@@ -280,3 +280,67 @@ func TestIsAllowedOrigin(t *testing.T) {
 		})
 	}
 }
+
+func TestHandleMainCookie_NasshContract(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Server.RelayEndpoint = "https://relay.example.org:443"
+	cfg.Server.AllowedExtensionIDs = []string{"goodext"}
+	sessions := auth.NewSessionStore()
+	sess, err := sessions.Create(auth.Session{
+		Identity:   "alice",
+		AuthMethod: "oidc",
+		ExpiresAt:  time.Now().Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{
+		Config:   cfg,
+		Sessions: sessions,
+	}
+
+	// Unlisted extension ID rejected.
+	reqBadExt := httptest.NewRequest(http.MethodGet, "/cookie?ext=badext&path=html/nassh_google_relay.html", nil)
+	reqBadExt.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: sess.ID})
+	recBadExt := httptest.NewRecorder()
+	s.handleMainCookie(recBadExt, reqBadExt)
+	if recBadExt.Code != http.StatusForbidden {
+		t.Fatalf("unlisted ext status = %d, want 403", recBadExt.Code)
+	}
+
+	// Path traversal rejected.
+	reqBadPath := httptest.NewRequest(http.MethodGet, "/cookie?ext=goodext&path=../evil.html", nil)
+	reqBadPath.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: sess.ID})
+	recBadPath := httptest.NewRecorder()
+	s.handleMainCookie(recBadPath, reqBadPath)
+	if recBadPath.Code != http.StatusBadRequest {
+		t.Fatalf("traversal path status = %d, want 400", recBadPath.Code)
+	}
+
+	// v2 direct returns XSSI prefix + JSON endpoint.
+	reqDirect := httptest.NewRequest(http.MethodGet, "/cookie?ext=goodext&path=html/nassh_google_relay.html&version=2&method=direct", nil)
+	reqDirect.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: sess.ID})
+	recDirect := httptest.NewRecorder()
+	s.handleMainCookie(recDirect, reqDirect)
+	if recDirect.Code != http.StatusOK || !bytes.HasPrefix(recDirect.Body.Bytes(), []byte(")]}'\n")) {
+		t.Fatalf("v2 direct got status=%d body=%q", recDirect.Code, recDirect.Body.String())
+	}
+
+	// v2 js-redirect returns HTML redirecting back to allowed chrome-extension:// origin.
+	reqJS := httptest.NewRequest(http.MethodGet, "/cookie?ext=goodext&path=html/nassh_google_relay.html&version=2&method=js-redirect", nil)
+	reqJS.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: sess.ID})
+	recJS := httptest.NewRecorder()
+	s.handleMainCookie(recJS, reqJS)
+	if recJS.Code != http.StatusOK || !bytes.Contains(recJS.Body.Bytes(), []byte("chrome-extension://goodext/html/nassh_google_relay.html#")) {
+		t.Fatalf("v2 js-redirect got status=%d body=%q", recJS.Code, recJS.Body.String())
+	}
+
+	// v1 redirect returns 302 Location to chrome-extension://.
+	reqV1 := httptest.NewRequest(http.MethodGet, "/cookie?ext=goodext&path=html/nassh_google_relay.html", nil)
+	reqV1.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: sess.ID})
+	recV1 := httptest.NewRecorder()
+	s.handleMainCookie(recV1, reqV1)
+	if loc := recV1.Header().Get("Location"); recV1.Code != http.StatusFound || loc != "chrome-extension://goodext/html/nassh_google_relay.html#relay.example.org:443" {
+		t.Fatalf("v1 redirect got status=%d location=%q", recV1.Code, loc)
+	}
+}

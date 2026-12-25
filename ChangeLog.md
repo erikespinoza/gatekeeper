@@ -2,7 +2,12 @@
 
 All notable changes to `gatekeeper` are documented in this file.
 
-## Unreleased
+## [Unreleased]
+
+### Added
+- `.github/dependabot.yml`: weekly Dependabot updates for `gomod`, `docker`, and `github-actions`.
+
+## [0.1.0] - 2026-12-25
 
 ### Added
 - Repository documentation (`README.md` with Chrome `hterm` usage, reverse-proxy guidance, and OpenSSH setup), Apache License 2.0 (`LICENSE`), CI workflow (`.github/workflows/ci.yml`), and `Makefile` enforcing `CGO_ENABLED=0 -trimpath`.

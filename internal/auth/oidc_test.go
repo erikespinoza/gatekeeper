@@ -1,0 +1,150 @@
+package auth
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+)
+
+func signES256JWT(t *testing.T, key *ecdsa.PrivateKey, kid string, claims map[string]any) string {
+	t.Helper()
+	hdrJSON, _ := json.Marshal(map[string]string{"alg": "ES256", "typ": "JWT", "kid": kid})
+	payJSON, _ := json.Marshal(claims)
+	input := base64.RawURLEncoding.EncodeToString(hdrJSON) + "." + base64.RawURLEncoding.EncodeToString(payJSON)
+	sum := sha256.Sum256([]byte(input))
+	r, s, err := ecdsa.Sign(rand.Reader, key, sum[:])
+	if err != nil {
+		t.Fatalf("ecdsa.Sign() error = %v", err)
+	}
+	sig := make([]byte, 64)
+	r.FillBytes(sig[:32])
+	s.FillBytes(sig[32:])
+	return input + "." + base64.RawURLEncoding.EncodeToString(sig)
+}
+
+func TestOIDCProvider_PKCEAndUserInfo(t *testing.T) {
+	signingKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	wrongKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+
+	var srv *httptest.Server
+	var lastChallenge, lastNonce string
+	userInfoStatus := http.StatusOK
+	var overrideToken func(nonce string) string
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(DiscoveryDoc{
+			Issuer:                srv.URL,
+			AuthorizationEndpoint: srv.URL + "/authorize",
+			TokenEndpoint:         srv.URL + "/token",
+			UserInfoEndpoint:      srv.URL + "/userinfo",
+			JWKSURI:               srv.URL + "/jwks",
+		})
+	})
+	mux.HandleFunc("/jwks", func(w http.ResponseWriter, _ *http.Request) {
+		x, y := make([]byte, 32), make([]byte, 32)
+		signingKey.PublicKey.X.FillBytes(x)
+		signingKey.PublicKey.Y.FillBytes(y)
+		_ = json.NewEncoder(w).Encode(jwksDoc{Keys: []jwk{{
+			Kty: "EC", Kid: "k1", Use: "sig", Crv: "P-256",
+			X: base64.RawURLEncoding.EncodeToString(x),
+			Y: base64.RawURLEncoding.EncodeToString(y),
+		}}})
+	})
+	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		sum := sha256.Sum256([]byte(r.Form.Get("code_verifier")))
+		if base64.RawURLEncoding.EncodeToString(sum[:]) != lastChallenge {
+			http.Error(w, "PKCE mismatch", http.StatusBadRequest)
+			return
+		}
+		tok := ""
+		if overrideToken != nil {
+			tok = overrideToken(lastNonce)
+		} else {
+			tok = signES256JWT(t, signingKey, "k1", map[string]any{
+				"iss": srv.URL, "sub": "u1", "aud": "gatekeeper",
+				"exp": time.Now().Add(time.Hour).Unix(), "nonce": lastNonce,
+				"email": "eespinoza@example.org", "groups": []string{"ops"},
+			})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"id_token":     tok,
+			"access_token": "tok-valid",
+		})
+	})
+	mux.HandleFunc("/userinfo", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer tok-valid" || userInfoStatus != http.StatusOK {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"sub": "u1", "email": "eespinoza@example.org", "groups": []string{"ops"},
+		})
+	})
+	srv = httptest.NewTLSServer(mux)
+	defer srv.Close()
+
+	p, err := NewOIDCProvider(context.Background(), OIDCConfig{
+		IssuerURL: srv.URL, ClientID: "gatekeeper", RedirectURI: "https://relay/oidc/callback", HTTPClient: srv.Client(),
+	})
+	if err != nil {
+		t.Fatalf("NewOIDCProvider() error = %v", err)
+	}
+	start := func(ret string) string {
+		raw, err := p.StartAuth(ret, "")
+		if err != nil {
+			t.Fatalf("StartAuth() error = %v", err)
+		}
+		u, _ := url.Parse(raw)
+		lastChallenge = u.Query().Get("code_challenge")
+		lastNonce = u.Query().Get("nonce")
+		return u.Query().Get("state")
+	}
+
+	st := start("/v4/connect")
+	ident, ret, err := p.HandleCallback(context.Background(), "code1", st)
+	if err != nil || ident.Email != "eespinoza@example.org" || ident.AccessToken != "tok-valid" || ret != "/v4/connect" {
+		t.Fatalf("HandleCallback() = (%+v, %q, %v)", ident, ret, err)
+	}
+	if _, _, err := p.HandleCallback(context.Background(), "code1", st); !errors.Is(err, ErrInvalidState) {
+		t.Errorf("replay state err = %v, want ErrInvalidState", err)
+	}
+
+	// VerifyUserInfo succeeds while upstream is valid, fails when revoked.
+	if ui, err := p.VerifyUserInfo(context.Background(), ident.AccessToken); err != nil || ui.Subject != "u1" {
+		t.Fatalf("VerifyUserInfo(valid) = (%+v, %v)", ui, err)
+	}
+	userInfoStatus = http.StatusUnauthorized
+	if _, err := p.VerifyUserInfo(context.Background(), ident.AccessToken); !errors.Is(err, ErrUserInfoRejected) {
+		t.Errorf("VerifyUserInfo(revoked) err = %v, want ErrUserInfoRejected", err)
+	}
+
+	// Untrusted JWT signature rejected.
+	overrideToken = func(nonce string) string {
+		return signES256JWT(t, wrongKey, "k1", map[string]any{
+			"iss": srv.URL, "sub": "u1", "aud": "gatekeeper",
+			"exp": time.Now().Add(time.Hour).Unix(), "nonce": nonce,
+		})
+	}
+	if _, _, err := p.HandleCallback(context.Background(), "c", start("/")); !errors.Is(err, ErrInvalidIDToken) {
+		t.Errorf("untrusted sig err = %v, want ErrInvalidIDToken", err)
+	}
+
+	for _, bad := range []string{"", "//evil.com", "https://evil.com"} {
+		if got := SanitizeReturnTo(bad); !strings.HasPrefix(got, "/") || strings.HasPrefix(got, "//") {
+			t.Errorf("SanitizeReturnTo(%q) = %q, unsafe", bad, got)
+		}
+	}
+}

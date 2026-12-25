@@ -10,6 +10,7 @@ server:
   relay_endpoint: "https://relay.example.org"
   max_sessions: 256
   max_session_age: "16h"
+  reconnect_grace: "2m"
   dial_timeout: "10s"
 
   # Allowlisted Chrome Secure Shell (hterm/nassh) extension IDs (defaults to official Chrome Web Store ID).

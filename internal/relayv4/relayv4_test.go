@@ -128,3 +128,153 @@ func TestManager_LoopbackEcho(t *testing.T) {
 		}
 	}
 }
+
+func TestReplayBuffer_WindowAndEviction(t *testing.T) {
+	rb := newReplayBuffer(8)
+	rb.Append([]byte("12345"))
+	if got, ok := rb.SliceFrom(0); !ok || string(got) != "12345" {
+		t.Fatalf("SliceFrom(0) = (%q, %v)", got, ok)
+	}
+	if got, ok := rb.SliceFrom(2); !ok || string(got) != "345" {
+		t.Fatalf("SliceFrom(2) = (%q, %v)", got, ok)
+	}
+	rb.Append([]byte("67890")) // total 10, cap 8 -> retains "34567890" [2, 10]
+	if _, ok := rb.SliceFrom(1); ok {
+		t.Fatal("expected evicted offset 1 to fail")
+	}
+	if got, ok := rb.SliceFrom(2); !ok || string(got) != "34567890" {
+		t.Fatalf("SliceFrom(2) = (%q, %v), want 34567890", got, ok)
+	}
+	if _, ok := rb.SliceFrom(11); ok {
+		t.Fatal("expected future offset 11 to fail")
+	}
+}
+
+func TestManager_ReconnectReplayAndOwnership(t *testing.T) {
+	// Fake SSH server that echoes and lets the test push server->client bytes while detached.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	sshConnCh := make(chan net.Conn, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		sshConnCh <- c
+		_, _ = io.Copy(c, c)
+	}()
+	host, portStr, _ := net.SplitHostPort(ln.Addr().String())
+	port, _ := strconv.Atoi(portStr)
+
+	mgr := NewManager(10, 10*time.Second, 2*time.Second)
+	mgr.ReconnectGrace = 2 * time.Second
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v4/connect", func(w http.ResponseWriter, r *http.Request) {
+		_ = mgr.ServeConnectOwned(w, r, "alice", host, port, func(*http.Request) bool { return true })
+	})
+	mux.HandleFunc("/v4/reconnect", func(w http.ResponseWriter, r *http.Request) {
+		owner := r.URL.Query().Get("owner")
+		sid := r.URL.Query().Get("sid")
+		ack, _ := strconv.ParseUint(r.URL.Query().Get("ack"), 10, 64)
+		_ = mgr.ServeReconnect(w, r, owner, sid, ack, func(*http.Request) bool { return true })
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	baseWS := "ws" + strings.TrimPrefix(srv.URL, "http")
+	ws1, _, err := websocket.DefaultDialer.Dial(baseWS+"/v4/connect", nil)
+	if err != nil {
+		t.Fatalf("dial connect: %v", err)
+	}
+	_, raw, err := ws1.ReadMessage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, ok := func() (ConnectSuccess, bool) {
+		c, err := Unmarshal(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, ok := c.(ConnectSuccess)
+		return v, ok
+	}()
+	if !ok {
+		t.Fatalf("expected ConnectSuccess, got %x", raw)
+	}
+	sid := cs.SID()
+
+	// Send initial bytes and wait until echoed.
+	var frame bytes.Buffer
+	_ = Data([]byte("abc")).Write(&frame)
+	_ = ws1.WriteMessage(websocket.BinaryMessage, frame.Bytes())
+	var received int
+	for received < 3 {
+		_, msg, err := ws1.ReadMessage()
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := Unmarshal(msg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d, ok := c.(Data); ok {
+			received += len(d)
+		}
+	}
+
+	// Simulate dropped WebSocket.
+	_ = ws1.Close()
+	time.Sleep(50 * time.Millisecond)
+
+	// Push bytes from SSH side while client is disconnected.
+	sshPeer := <-sshConnCh
+	defer sshPeer.Close()
+	if _, err := sshPeer.Write([]byte("MISSED")); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+
+	// Wrong owner rejected (403).
+	if _, resp, err := websocket.DefaultDialer.Dial(baseWS+"/v4/reconnect?owner=mallory&sid="+sid+"&ack=3", nil); err == nil || resp == nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for wrong owner, got err=%v resp=%v", err, resp)
+	}
+	// Unknown sid rejected (404).
+	if _, resp, err := websocket.DefaultDialer.Dial(baseWS+"/v4/reconnect?owner=alice&sid=nope&ack=0", nil); err == nil || resp == nil || resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown sid, got err=%v resp=%v", err, resp)
+	}
+
+	// Valid reconnect receives RECONNECT_SUCCESS(3) and replays "MISSED".
+	ws2, _, err := websocket.DefaultDialer.Dial(baseWS+"/v4/reconnect?owner=alice&sid="+sid+"&ack=3", nil)
+	if err != nil {
+		t.Fatalf("reconnect dial failed: %v", err)
+	}
+	defer ws2.Close()
+
+	_, raw, err = ws2.ReadMessage()
+	if err != nil {
+		t.Fatalf("read RECONNECT_SUCCESS: %v", err)
+	}
+	rcmd, err := Unmarshal(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rs, ok := rcmd.(ReconnectSuccess); !ok || uint64(rs) != 3 {
+		t.Fatalf("got %#v, want ReconnectSuccess(3)", rcmd)
+	}
+
+	_, raw, err = ws2.ReadMessage()
+	if err != nil {
+		t.Fatalf("read replayed DATA: %v", err)
+	}
+	dcmd, err := Unmarshal(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d, ok := dcmd.(Data); !ok || string(d) != "MISSED" {
+		t.Fatalf("got %#v, want Data(MISSED)", dcmd)
+	}
+}

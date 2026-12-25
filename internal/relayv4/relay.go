@@ -19,15 +19,18 @@ const (
 )
 
 var (
-	ErrMaxSessions = errors.New("maximum concurrent relay sessions reached")
+	ErrMaxSessions      = errors.New("maximum concurrent relay sessions reached")
+	ErrSessionNotFound  = errors.New("relay session not found")
+	ErrSessionForbidden = errors.New("relay session belongs to another identity")
 )
 
-// Manager enforces max_sessions, max_session_age, and outbound dial timeouts
-// for /v4/connect WebSocket-to-SSH sessions.
+// Manager enforces max_sessions, max_session_age, reconnect grace window, and
+// outbound dial timeouts for /v4/connect and /v4/reconnect WebSocket sessions.
 type Manager struct {
-	MaxSessions   int
-	MaxSessionAge time.Duration
-	DialTimeout   time.Duration
+	MaxSessions    int
+	MaxSessionAge  time.Duration
+	DialTimeout    time.Duration
+	ReconnectGrace time.Duration
 
 	mu       sync.Mutex
 	sessions map[string]*Session
@@ -59,6 +62,12 @@ func (m *Manager) ActiveCount() int {
 // ServeConnect upgrades an authorized HTTP request to a corp-relay-v4
 // WebSocket, dials target host:port with a bounded timeout, and pumps data.
 func (m *Manager) ServeConnect(w http.ResponseWriter, r *http.Request, host string, port int, checkOrigin func(*http.Request) bool) error {
+	return m.ServeConnectOwned(w, r, "", host, port, checkOrigin)
+}
+
+// ServeConnectOwned is ServeConnect bound to an owning authenticated identity
+// so subsequent /v4/reconnect calls can verify ownership.
+func (m *Manager) ServeConnectOwned(w http.ResponseWriter, r *http.Request, owner, host string, port int, checkOrigin func(*http.Request) bool) error {
 	if host == "" || port < 1 || port > 65535 {
 		http.Error(w, "invalid target host or port", http.StatusBadRequest)
 		return errors.New("invalid target host or port")
@@ -103,6 +112,7 @@ func (m *Manager) ServeConnect(w http.ResponseWriter, r *http.Request, host stri
 		_ = sshConn.Close()
 		return err
 	}
+	sess.owner = owner
 
 	m.mu.Lock()
 	if m.MaxSessions > 0 && len(m.sessions) >= m.MaxSessions {
@@ -129,7 +139,39 @@ func (m *Manager) ServeConnect(w http.ResponseWriter, r *http.Request, host stri
 		}
 	}()
 
-	return sess.Run(wsConn)
+	return sess.RunManaged(wsConn, m.ReconnectGrace)
+}
+
+// ServeReconnect upgrades a /v4/reconnect request and reattaches it to an
+// active session owned by owner, replaying unacked bytes starting at clientAck.
+func (m *Manager) ServeReconnect(w http.ResponseWriter, r *http.Request, owner, sid string, clientAck uint64, checkOrigin func(*http.Request) bool) error {
+	if sid == "" {
+		http.Error(w, "missing sid", http.StatusBadRequest)
+		return errors.New("missing sid")
+	}
+
+	m.mu.Lock()
+	sess, ok := m.sessions[sid]
+	m.mu.Unlock()
+	if !ok || sess.closed.Load() {
+		http.Error(w, "session not found", http.StatusNotFound)
+		return ErrSessionNotFound
+	}
+	if sess.owner != owner {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return ErrSessionForbidden
+	}
+
+	upgrader := websocket.Upgrader{
+		HandshakeTimeout: m.DialTimeout,
+		Subprotocols:     []string{"ssh"},
+		CheckOrigin:      checkOrigin,
+	}
+	wsConn, err := upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return fmt.Errorf("websocket upgrade: %w", err)
+	}
+	return sess.AttachAndReplay(wsConn, clientAck)
 }
 
 // CloseAll terminates all active sessions (used during graceful shutdown).

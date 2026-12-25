@@ -84,6 +84,7 @@ func (s *Server) MainHandler() http.Handler {
 	mux.HandleFunc("/auth/callback", s.handleOIDCCallback)
 	mux.HandleFunc("/cookie", s.handleMainCookie)
 	mux.HandleFunc("/v4/connect", s.handleV4Connect)
+	mux.HandleFunc("/v4/reconnect", s.handleV4Reconnect)
 	return mux
 }
 
@@ -486,8 +487,80 @@ func (s *Server) handleV4Connect(w http.ResponseWriter, r *http.Request) {
 	}
 
 	allowEmptyOrigin := sess.AuthMethod == "mtls" && strings.TrimSpace(r.Header.Get("X-Gatekeeper-Session")) != ""
-	_ = s.Relay.ServeConnect(w, req, host, port, func(r *http.Request) bool {
+	_ = s.Relay.ServeConnectOwned(w, req, sess.Identity, host, port, func(r *http.Request) bool {
 		return s.isAllowedOrigin(r, allowEmptyOrigin)
+	})
+}
+
+func (s *Server) handleV4Reconnect(w http.ResponseWriter, r *http.Request) {
+	if s.Metrics != nil {
+		s.Metrics.RequestsTotal.Add(1)
+	}
+	sess, err := s.lookupSession(r)
+	if err != nil {
+		http.Error(w, "authentication required", http.StatusUnauthorized)
+		return
+	}
+
+	if sess.AuthMethod == "oidc" && s.Config != nil && s.Config.OIDC.VerifyUserInfoOnConnect {
+		if s.OIDC == nil {
+			http.Error(w, "oidc verifier unavailable", http.StatusUnauthorized)
+			return
+		}
+		refreshed, err := s.OIDC.VerifyUserInfo(r.Context(), sess.AccessToken)
+		if err != nil || (refreshed != nil && refreshed.Subject != "" && refreshed.Subject != sess.Identity) {
+			s.Sessions.Delete(sess.ID)
+			if s.Metrics != nil {
+				s.Metrics.ActiveSessions.Store(int64(s.Sessions.Count()))
+			}
+			detail := "userinfo subject mismatch"
+			if err != nil {
+				detail = "userinfo rejected: " + err.Error()
+			}
+			s.logAudit(audit.Event{
+				Identity:   sess.Identity,
+				AuthMethod: sess.AuthMethod,
+				SourceIP:   s.clientIP(r),
+				Outcome:    "reconnect_deny",
+				Detail:     detail,
+			})
+			http.Error(w, "session revoked or expired", http.StatusUnauthorized)
+			return
+		}
+	}
+
+	sid := strings.TrimSpace(r.URL.Query().Get("sid"))
+	ackStr := strings.TrimSpace(r.URL.Query().Get("ack"))
+	var ack uint64
+	if ackStr != "" {
+		ack, err = strconv.ParseUint(ackStr, 10, 64)
+		if err != nil {
+			http.Error(w, "invalid ack", http.StatusBadRequest)
+			return
+		}
+	}
+
+	allowEmptyOrigin := sess.AuthMethod == "mtls" && strings.TrimSpace(r.Header.Get("X-Gatekeeper-Session")) != ""
+	err = s.Relay.ServeReconnect(w, r, sess.Identity, sid, ack, func(r *http.Request) bool {
+		return s.isAllowedOrigin(r, allowEmptyOrigin)
+	})
+	if err != nil {
+		s.logAudit(audit.Event{
+			Identity:   sess.Identity,
+			AuthMethod: sess.AuthMethod,
+			SourceIP:   s.clientIP(r),
+			Target:     sid,
+			Outcome:    "reconnect_deny",
+			Detail:     err.Error(),
+		})
+		return
+	}
+	s.logAudit(audit.Event{
+		Identity:   sess.Identity,
+		AuthMethod: sess.AuthMethod,
+		SourceIP:   s.clientIP(r),
+		Target:     sid,
+		Outcome:    "reconnect_allow",
 	})
 }
 

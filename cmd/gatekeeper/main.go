@@ -168,6 +168,7 @@ func run(cfgPath string) error {
 		}
 	}()
 	relayMgr := relayv4.NewManager(cfg.Server.MaxSessions, cfg.Server.MaxSessionAge, cfg.Server.DialTimeout)
+	relayMgr.ReconnectGrace = cfg.Server.ReconnectGrace
 
 	srv := &server.Server{
 		Config:     cfg,

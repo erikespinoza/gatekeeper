@@ -16,6 +16,7 @@ const (
 	DefaultHTTP01ListenAddr        = ":8080"
 	DefaultMaxSessions             = 256
 	DefaultMaxSessionAge           = 16 * time.Hour
+	DefaultReconnectGrace          = 2 * time.Minute
 	DefaultDialTimeout             = 10 * time.Second
 	DefaultOIDCSessionTTL          = 15 * time.Minute
 	DefaultOIDCTimeout             = 10 * time.Second
@@ -45,6 +46,7 @@ type ServerConfig struct {
 	RelayEndpoint             string
 	MaxSessions               int
 	MaxSessionAge             time.Duration
+	ReconnectGrace            time.Duration
 	DialTimeout               time.Duration
 	TrustedProxyCIDRs         []string
 	ObservabilityAllowedCIDRs []string
@@ -91,6 +93,7 @@ func Defaults() *Config {
 			MTLSListenAddr:            DefaultMTLSListenAddr,
 			MaxSessions:               DefaultMaxSessions,
 			MaxSessionAge:             DefaultMaxSessionAge,
+			ReconnectGrace:            DefaultReconnectGrace,
 			DialTimeout:               DefaultDialTimeout,
 			ObservabilityAllowedCIDRs: append([]string(nil), DefaultObservabilityAllowedCIDRs...),
 			AllowedExtensionIDs:       append([]string(nil), DefaultAllowedExtensionIDs...),
@@ -126,6 +129,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Server.MaxSessionAge < 0 {
 		return errors.New("server.max_session_age must be >= 0")
+	}
+	if c.Server.ReconnectGrace < 0 {
+		return errors.New("server.reconnect_grace must be >= 0")
 	}
 	for _, raw := range c.Server.TrustedProxyCIDRs {
 		if _, err := netip.ParsePrefix(strings.TrimSpace(raw)); err != nil {
@@ -328,6 +334,8 @@ func applyKV(cfg *Config, section, key, val string, lineNo int) error {
 		}
 	case "server.max_session_age":
 		cfg.Server.MaxSessionAge, err = time.ParseDuration(val)
+	case "server.reconnect_grace":
+		cfg.Server.ReconnectGrace, err = time.ParseDuration(val)
 	case "server.dial_timeout":
 		cfg.Server.DialTimeout, err = time.ParseDuration(val)
 	case "tls.cert_file":

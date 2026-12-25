@@ -130,7 +130,7 @@ func (r *LiveLDAPResolver) UserGroups(ctx context.Context, username string) ([]s
 }
 
 func (r *LiveLDAPResolver) findUserDN(conn *ldap.Conn, escapedUser string) (string, error) {
-	filter := fmt.Sprintf("(|(uid=%s)(sAMAccountName=%s)(cn=%s))", escapedUser, escapedUser, escapedUser)
+	filter := fmt.Sprintf("(&(|(objectClass=person)(objectClass=posixAccount)(objectClass=user))(|(uid=%s)(sAMAccountName=%s)(cn=%s)))", escapedUser, escapedUser, escapedUser)
 	req := ldap.NewSearchRequest(
 		r.cfg.BaseDN,
 		ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 2, int(r.cfg.Timeout.Seconds()), false,

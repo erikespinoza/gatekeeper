@@ -22,6 +22,10 @@ All notable changes to `gatekeeper` are documented in this file.
 - `cmd/gatekeeper`: keep serving a valid existing ACME certificate on disk when startup renewal cannot reach the CA (instead of blocking startup).
 - `internal/config`: allow explicit `mtls_listen_addr: ""` to disable `:8022`, and replace default `oidc.scopes` on block-style lists instead of appending duplicates.
 - `cmd/gatekeeper-client`: randomized round-robin starting offset across active servers (still trying all active before any backup), local client cert `NotBefore`/`NotAfter` check before dialing, quote-aware `#` comment stripping, overwrite confirmation prompt, and explicit `0700`/`0600` `chmod` on existing config paths.
+- `internal/auth`, `internal/server`: enforced OIDC Discovery §4.3 (`discovery.issuer == issuer_url`) and OIDC Core §5.3.2 (`userinfo.sub == session.Identity`), and updated `gatekeeper_active_sessions` on session deletion.
+- `internal/authz`: restricted `findUserDN` LDAP filter with `objectClass` (`person`/`posixAccount`/`user`).
+- `cmd/gatekeeper`: wired `/readyz` to real readiness checks (TLS reloader and mTLS CA pool loaded).
+- `internal/acme`: write `key.pem` before `cert.pem` and `fsync` parent directory after atomic rename.
 
 ## [0.1.0] - 2026-12-25
 

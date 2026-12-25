@@ -222,10 +222,10 @@ func (m *Manager) issueAndStore(ctx context.Context, certPath, keyPath string) e
 		return fmt.Errorf("acme obtain certificate: %w", err)
 	}
 
-	if err := writeFileAtomic(certPath, res.Certificate, 0o600); err != nil {
+	if err := writeFileAtomic(keyPath, res.PrivateKey, 0o600); err != nil {
 		return err
 	}
-	if err := writeFileAtomic(keyPath, res.PrivateKey, 0o600); err != nil {
+	if err := writeFileAtomic(certPath, res.Certificate, 0o600); err != nil {
 		return err
 	}
 	if m.reloader != nil {

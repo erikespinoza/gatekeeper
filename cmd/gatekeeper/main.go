@@ -179,7 +179,15 @@ func run(cfgPath string) error {
 		Metrics:    metrics,
 		Proxy:      proxyCfg,
 		Allowlist:  obsAllowlist,
-		Ready:      func() bool { return true },
+		Ready: func() bool {
+			if reloader == nil {
+				return false
+			}
+			if cfg.Server.MTLSListenAddr != "" && (caStore == nil || caStore.Pool() == nil) {
+				return false
+			}
+			return true
+		},
 	}
 
 	mainTLS := tlsx.NewServerConfig(tls.NoClientCert, nil)

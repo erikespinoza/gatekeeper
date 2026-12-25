@@ -389,6 +389,9 @@ func (s *Server) handleV4Connect(w http.ResponseWriter, r *http.Request) {
 		refreshed, err := s.OIDC.VerifyUserInfo(r.Context(), sess.AccessToken)
 		if err != nil {
 			s.Sessions.Delete(sess.ID)
+			if s.Metrics != nil {
+				s.Metrics.ActiveSessions.Store(int64(s.Sessions.Count()))
+			}
 			s.logAudit(audit.Event{
 				Identity:   sess.Identity,
 				AuthMethod: sess.AuthMethod,
@@ -397,6 +400,21 @@ func (s *Server) handleV4Connect(w http.ResponseWriter, r *http.Request) {
 				Detail:     "userinfo rejected: " + err.Error(),
 			})
 			http.Error(w, "session revoked or expired", http.StatusUnauthorized)
+			return
+		}
+		if refreshed != nil && refreshed.Subject != "" && refreshed.Subject != sess.Identity {
+			s.Sessions.Delete(sess.ID)
+			if s.Metrics != nil {
+				s.Metrics.ActiveSessions.Store(int64(s.Sessions.Count()))
+			}
+			s.logAudit(audit.Event{
+				Identity:   sess.Identity,
+				AuthMethod: sess.AuthMethod,
+				SourceIP:   s.clientIP(r),
+				Outcome:    "failure",
+				Detail:     "userinfo subject mismatch",
+			})
+			http.Error(w, "session subject mismatch", http.StatusUnauthorized)
 			return
 		}
 		// Always replace groups with what userinfo returned so removed groups

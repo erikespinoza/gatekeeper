@@ -176,6 +176,9 @@ func NewOIDCProvider(ctx context.Context, cfg OIDCConfig) (*OIDCProvider, error)
 	if disc.Issuer == "" || disc.AuthorizationEndpoint == "" || disc.TokenEndpoint == "" || disc.JWKSURI == "" {
 		return nil, errors.New("OIDC discovery doc missing required endpoints")
 	}
+	if strings.TrimRight(disc.Issuer, "/") != strings.TrimRight(cfg.IssuerURL, "/") {
+		return nil, fmt.Errorf("OIDC discovery issuer %q does not match configured issuer_url %q", disc.Issuer, cfg.IssuerURL)
+	}
 	p := &OIDCProvider{
 		cfg:        cfg,
 		httpClient: client,

@@ -1,0 +1,48 @@
+# Proxy-mode gatekeeper configuration (behind Traefik/nginx — DISCOURAGED).
+# Prefer configs/standalone/config.yaml.example to minimize blast radius.
+#
+# When using DNS-01 or provided certs, port 80 / :8080 is NOT started.
+
+server:
+  listen_addr: ":8443"
+  mtls_listen_addr: ":8022"
+  relay_endpoint: "https://relay.example.org"
+  max_session_age: "16h"
+  dial_timeout: "10s"
+
+  # Narrow this to your reverse proxy IP/CIDR on shared corporate networks.
+  trusted_proxy_cidrs:
+    - "10.0.0.0/8"
+    - "172.16.0.0/12"
+    - "192.168.0.0/16"
+
+  observability_allowed_cidrs:
+    - "127.0.0.1/32"
+    - "::1/128"
+
+tls:
+  client_ca_urls:
+    - "https://keymaster.example.org/public/x509ca"
+
+acme:
+  enabled: true
+  directory_url: "https://acme.zerossl.com/v2/DV90"
+  domains:
+    - "relay.example.org"
+  storage_dir: "/var/lib/gatekeeper/acme"
+  challenge_type: "dns-01"
+  dns_provider: "cloudflare"
+  dns_propagation_delay: "60s"
+  eab_kid_env: "ACME_EAB_KID"
+  eab_hmac_key_env: "ACME_EAB_HMAC_KEY"
+
+oidc:
+  issuer_url: "https://keymaster.example.org"
+  client_id: "gatekeeper"
+  client_secret_env: "OIDC_CLIENT_SECRET"
+  scopes: ["openid", "email", "profile", "groups"]
+  verify_userinfo_on_connect: true
+  session_ttl: "15m"
+  timeout: "10s"
+
+rbac_policy_file: "/etc/gatekeeper/rbac.yaml"

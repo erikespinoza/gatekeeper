@@ -23,9 +23,10 @@ services:
       - "8022:8022"
     environment:
       - OIDC_CLIENT_SECRET=${OIDC_CLIENT_SECRET:-}
-      - ACME_EAB_KID=${ACME_EAB_KID:-}
-      - ACME_EAB_HMAC_KEY=${ACME_EAB_HMAC_KEY:-}
       - LDAP_BIND_PASSWORD=${LDAP_BIND_PASSWORD:-}
+      # Uncomment only when using ZeroSSL (config.yaml.zerossl.example):
+      # - ACME_EAB_KID=${ACME_EAB_KID:-}
+      # - ACME_EAB_HMAC_KEY=${ACME_EAB_HMAC_KEY:-}
     volumes:
       - ./configs/standalone/config.yaml:/etc/gatekeeper/config.yaml:ro
       - ./configs/rbac/yaml-only.yaml:/etc/gatekeeper/rbac.yaml:ro

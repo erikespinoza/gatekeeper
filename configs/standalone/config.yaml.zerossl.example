@@ -1,0 +1,60 @@
+# Standalone gatekeeper configuration (recommended — no reverse proxy).
+#
+# Listener ports:
+#   - 8443: HTTPS browser / OIDC (/cookie, /auth/login, /auth/callback) + gated /v4/connect + localhost observability
+#   - 8022: Dedicated X.509 mTLS listener (/cookie) for gatekeeper-client
+#   - 8080: Plain-HTTP ACME HTTP-01 listener (NOT started unless acme.challenge_type is "http-01")
+
+server:
+  listen_addr: ":8443"
+  mtls_listen_addr: ":8022"
+  relay_endpoint: "https://relay.example.org"
+  max_session_age: "16h"
+  dial_timeout: "10s"
+
+  # Observability (/healthz, /readyz, /metrics) defaults to localhost only.
+  observability_allowed_cidrs:
+    - "127.0.0.1/32"
+    - "::1/128"
+
+# TLS certificates: enable ACME OR provide cert_file/key_file.
+tls:
+  # Provided cert mode (required only when acme.enabled is false):
+  # cert_file: "/etc/gatekeeper/certs/server.crt"
+  # key_file: "/etc/gatekeeper/certs/server.key"
+
+  # Client CA verification for mTLS (:8022): static file(s) and/or HTTPS URL(s).
+  client_ca_urls:
+    - "https://keymaster.example.org/public/x509ca"
+  # client_ca_certs:
+  #   - "/etc/gatekeeper/certs/keymaster-ca.pem"
+
+# Built-in ACME via go-acme/lego (defaults to ZeroSSL).
+acme:
+  enabled: true
+  directory_url: "https://acme.zerossl.com/v2/DV90"
+  domains:
+    - "relay.example.org"
+  storage_dir: "/var/lib/gatekeeper/acme"
+  # "http-01" starts :8080 (map host 80 -> 8080).
+  # "dns-01" drops port 80 / :8080 completely.
+  challenge_type: "http-01"
+  http01_listen_addr: ":8080"
+  # dns_provider: "cloudflare"
+  # dns_propagation_delay: "60s"
+  eab_kid_env: "ACME_EAB_KID"
+  eab_hmac_key_env: "ACME_EAB_HMAC_KEY"
+
+# Works with any standard OIDC provider (Keymaster, Keycloak, Authentik, Okta, etc.).
+oidc:
+  issuer_url: "https://keymaster.example.org"
+  client_id: "gatekeeper"
+  client_secret_env: "OIDC_CLIENT_SECRET"
+  scopes: ["openid", "email", "profile", "groups"]
+  # Default true: validates session against issuer userinfo on every new /v4/connect.
+  verify_userinfo_on_connect: true
+  # Used only when verify_userinfo_on_connect is false (capped at min(session_ttl, id_token.exp)).
+  session_ttl: "15m"
+  timeout: "10s"
+
+rbac_policy_file: "/etc/gatekeeper/rbac.yaml"

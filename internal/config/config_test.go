@@ -13,6 +13,9 @@ func TestLoadExampleConfigs(t *testing.T) {
 	if !standalone.OIDC.VerifyUserInfoOnConnect {
 		t.Error("expected verify_userinfo_on_connect to default true")
 	}
+	if standalone.ACME.DirectoryURL != DefaultLetsEncryptDirectoryURL {
+		t.Errorf("standalone directory_url = %q, want %q", standalone.ACME.DirectoryURL, DefaultLetsEncryptDirectoryURL)
+	}
 
 	proxy, err := LoadFile("../../configs/proxy/config.yaml.example")
 	if err != nil {
@@ -20,6 +23,22 @@ func TestLoadExampleConfigs(t *testing.T) {
 	}
 	if proxy.UsesHTTP01() {
 		t.Error("expected proxy DNS-01 example to drop HTTP-01 listener")
+	}
+	if proxy.ACME.DirectoryURL != DefaultLetsEncryptDirectoryURL {
+		t.Errorf("proxy directory_url = %q, want %q", proxy.ACME.DirectoryURL, DefaultLetsEncryptDirectoryURL)
+	}
+
+	for _, p := range []string{
+		"../../configs/standalone/config.yaml.zerossl.example",
+		"../../configs/proxy/config.yaml.zerossl.example",
+	} {
+		z, err := LoadFile(p)
+		if err != nil {
+			t.Fatalf("LoadFile(%s) error = %v", p, err)
+		}
+		if z.ACME.DirectoryURL != "https://acme.zerossl.com/v2/DV90" {
+			t.Errorf("%s directory_url = %q, want ZeroSSL URL", p, z.ACME.DirectoryURL)
+		}
 	}
 }
 

@@ -18,7 +18,7 @@ const (
 	DefaultDialTimeout          = 10 * time.Second
 	DefaultOIDCSessionTTL       = 15 * time.Minute
 	DefaultOIDCTimeout          = 10 * time.Second
-	DefaultZeroSSLDirectoryURL  = "https://acme.zerossl.com/v2/DV90"
+	DefaultLetsEncryptDirectoryURL = "https://acme-v02.api.letsencrypt.org/directory"
 	DefaultACMEStorageDir       = "/var/lib/gatekeeper/acme"
 	DefaultDNSPropagationDelay  = 60 * time.Second
 )
@@ -89,7 +89,7 @@ func Defaults() *Config {
 			ObservabilityAllowedCIDRs: append([]string(nil), DefaultObservabilityAllowedCIDRs...),
 		},
 		ACME: ACMEConfig{
-			DirectoryURL:        DefaultZeroSSLDirectoryURL,
+			DirectoryURL:        DefaultLetsEncryptDirectoryURL,
 			StorageDir:          DefaultACMEStorageDir,
 			HTTP01ListenAddr:    DefaultHTTP01ListenAddr,
 			DNSPropagationDelay: DefaultDNSPropagationDelay,

@@ -1,6 +1,7 @@
 // Package acme provides built-in RFC 8555 certificate management via
-// github.com/go-acme/lego/v4 (ZeroSSL default with EAB, multi-provider DNS-01
-// with configurable propagation delay, and unprivileged in-process HTTP-01).
+// github.com/go-acme/lego/v4 (Let's Encrypt default, optional EAB for CAs like
+// ZeroSSL, multi-provider DNS-01 with configurable propagation delay, and
+// unprivileged in-process HTTP-01).
 package acme
 
 import (

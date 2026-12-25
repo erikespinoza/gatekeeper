@@ -8,8 +8,10 @@ Deploy-typed example configs live in subdirectories below. Copy the example you 
 
 | Path | Purpose |
 | :--- | :--- |
-| [standalone/config.yaml.example](standalone/config.yaml.example) | Direct `gatekeeper` server (ACME `http-01` / `dns-01` or provided `cert_file`/`key_file`) |
-| [proxy/config.yaml.example](proxy/config.yaml.example) | Reference config behind Traefik/nginx (discouraged) |
+| [standalone/config.yaml.example](standalone/config.yaml.example) | Direct `gatekeeper` server (Let's Encrypt default, ACME `http-01` / `dns-01`, or provided `cert_file`/`key_file`) |
+| [standalone/config.yaml.zerossl.example](standalone/config.yaml.zerossl.example) | Direct `gatekeeper` server using ZeroSSL with External Account Binding (`EAB`) |
+| [proxy/config.yaml.example](proxy/config.yaml.example) | Reference config behind Traefik/nginx using Let's Encrypt default (discouraged) |
+| [proxy/config.yaml.zerossl.example](proxy/config.yaml.zerossl.example) | Reference config behind Traefik/nginx using ZeroSSL with EAB (discouraged) |
 | [client/config.yaml.example](client/config.yaml.example) | `gatekeeper-client` standard single/round-robin config (`~/.gatekeeper/config.yml`) |
 | [client/config.active-standby.yaml.example](client/config.active-standby.yaml.example) | `gatekeeper-client` active/standby failover config |
 | [rbac/allow-all.yaml.example](rbac/allow-all.yaml.example) | Allow any authenticated user to any host on port `22` |
@@ -30,6 +32,6 @@ If your LDAP server uses a private/internal CA:
 
 Never place secrets in YAML config files. Supply them via environment variables:
 - `OIDC_CLIENT_SECRET` (optional for PKCE-only public clients)
-- `ACME_EAB_KID` / `ACME_EAB_HMAC_KEY` (ZeroSSL External Account Binding)
+- `ACME_EAB_KID` / `ACME_EAB_HMAC_KEY` (optional, only for CAs requiring EAB such as ZeroSSL)
 - `CF_DNS_API_TOKEN` (Cloudflare `DNS-01`, scope to `Zone:DNS:Edit`)
 - `LDAP_BIND_PASSWORD` (for `ldaps://` `auth_bind_user`)

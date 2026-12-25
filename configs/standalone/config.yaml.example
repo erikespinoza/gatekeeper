@@ -29,10 +29,10 @@ tls:
   # client_ca_certs:
   #   - "/etc/gatekeeper/certs/keymaster-ca.pem"
 
-# Built-in ACME via go-acme/lego (defaults to ZeroSSL).
+# Built-in ACME via go-acme/lego (defaults to Let's Encrypt production).
+# For ZeroSSL with EAB, see config.yaml.zerossl.example.
 acme:
   enabled: true
-  directory_url: "https://acme.zerossl.com/v2/DV90"
   domains:
     - "relay.example.org"
   storage_dir: "/var/lib/gatekeeper/acme"
@@ -42,8 +42,6 @@ acme:
   http01_listen_addr: ":8080"
   # dns_provider: "cloudflare"
   # dns_propagation_delay: "60s"
-  eab_kid_env: "ACME_EAB_KID"
-  eab_hmac_key_env: "ACME_EAB_HMAC_KEY"
 
 # Works with any standard OIDC provider (Keymaster, Keycloak, Authentik, Okta, etc.).
 oidc:

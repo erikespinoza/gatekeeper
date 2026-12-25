@@ -2,6 +2,7 @@
 # Prefer configs/standalone/config.yaml.example to minimize blast radius.
 #
 # When using DNS-01 or provided certs, port 80 / :8080 is NOT started.
+# Defaults to Let's Encrypt production; for ZeroSSL with EAB, see config.yaml.zerossl.example.
 
 server:
   listen_addr: ":8443"
@@ -26,15 +27,12 @@ tls:
 
 acme:
   enabled: true
-  directory_url: "https://acme.zerossl.com/v2/DV90"
   domains:
     - "relay.example.org"
   storage_dir: "/var/lib/gatekeeper/acme"
   challenge_type: "dns-01"
   dns_provider: "cloudflare"
   dns_propagation_delay: "60s"
-  eab_kid_env: "ACME_EAB_KID"
-  eab_hmac_key_env: "ACME_EAB_HMAC_KEY"
 
 oidc:
   issuer_url: "https://keymaster.example.org"

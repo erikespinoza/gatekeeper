@@ -37,8 +37,6 @@ Works with **any standard OIDC provider** (Keymaster, Keycloak, Authentik, Okta,
 ```sshconfig
 Host *.example.org
   ProxyCommand gatekeeper-client -host %h -port %p
-  IdentityFile ~/.ssh/keymaster
-  CertificateFile ~/.ssh/keymaster-cert.pub
 ```
 
 ## Reverse Proxy Guidance

@@ -44,10 +44,11 @@ acme:
   # dns_propagation_delay: "60s"
 
 # Works with any standard OIDC provider (Keymaster, Keycloak, Authentik, Okta, etc.).
+# Secret: set OIDC_CLIENT_SECRET as an environment variable at startup (e.g. via docker-compose),
+# NOT in this file. Optional for PKCE-only public clients.
 oidc:
   issuer_url: "https://keymaster.example.org"
   client_id: "gatekeeper"
-  client_secret_env: "OIDC_CLIENT_SECRET"
   scopes: ["openid", "email", "profile", "groups"]
   # Default true: validates session against issuer userinfo on every new /v4/connect.
   verify_userinfo_on_connect: true

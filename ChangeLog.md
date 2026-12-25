@@ -21,3 +21,4 @@ All notable changes to `gatekeeper` are documented in this file.
 
 ### Changed
 - Default ACME directory URL switched from ZeroSSL to Let's Encrypt production (`https://acme-v02.api.letsencrypt.org/directory`). Default example configs omit `directory_url` and EAB settings; previous ZeroSSL examples moved to `configs/standalone/config.yaml.zerossl.example` and `configs/proxy/config.yaml.zerossl.example`. Optional EAB env var support remains in code for ZeroSSL.
+- Replaced redundant `*_env` keys (`client_secret_env`, `eab_kid_env`, `eab_hmac_key_env`, `bind_password_env`) across all example YAML configs with explicit comments stating the env var must be set at startup (e.g. via `docker-compose`), and added [configs/acme-providers.md](configs/acme-providers.md) documenting `go-acme/lego` providers and config vs env var placement.

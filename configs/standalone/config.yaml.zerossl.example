@@ -42,14 +42,16 @@ acme:
   http01_listen_addr: ":8080"
   # dns_provider: "cloudflare"
   # dns_propagation_delay: "60s"
-  eab_kid_env: "ACME_EAB_KID"
-  eab_hmac_key_env: "ACME_EAB_HMAC_KEY"
+  # ZeroSSL requires External Account Binding credentials set as environment variables
+  # at startup (e.g. via docker-compose), NOT in this file:
+  #   ACME_EAB_KID, ACME_EAB_HMAC_KEY
 
 # Works with any standard OIDC provider (Keymaster, Keycloak, Authentik, Okta, etc.).
+# Secret: set OIDC_CLIENT_SECRET as an environment variable at startup (e.g. via docker-compose),
+# NOT in this file. Optional for PKCE-only public clients.
 oidc:
   issuer_url: "https://keymaster.example.org"
   client_id: "gatekeeper"
-  client_secret_env: "OIDC_CLIENT_SECRET"
   scopes: ["openid", "email", "profile", "groups"]
   # Default true: validates session against issuer userinfo on every new /v4/connect.
   verify_userinfo_on_connect: true

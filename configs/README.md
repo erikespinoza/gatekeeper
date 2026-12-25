@@ -8,6 +8,7 @@ Deploy-typed example configs live in subdirectories below. Copy the example you 
 
 | Path | Purpose |
 | :--- | :--- |
+| [acme-providers.md](acme-providers.md) | How-to for `go-acme/lego` ACME CAs, DNS-01 providers, and config vs env vars |
 | [standalone/config.yaml.example](standalone/config.yaml.example) | Direct `gatekeeper` server (Let's Encrypt default, ACME `http-01` / `dns-01`, or provided `cert_file`/`key_file`) |
 | [standalone/config.yaml.zerossl.example](standalone/config.yaml.zerossl.example) | Direct `gatekeeper` server using ZeroSSL with External Account Binding (`EAB`) |
 | [proxy/config.yaml.example](proxy/config.yaml.example) | Reference config behind Traefik/nginx using Let's Encrypt default (discouraged) |
@@ -30,8 +31,8 @@ If your LDAP server uses a private/internal CA:
 
 ## Secrets Policy
 
-Never place secrets in YAML config files. Supply them via environment variables:
+Never place secrets in YAML config files. Set them as environment variables at startup (e.g., via `docker-compose.yml` or `.env`):
 - `OIDC_CLIENT_SECRET` (optional for PKCE-only public clients)
 - `ACME_EAB_KID` / `ACME_EAB_HMAC_KEY` (optional, only for CAs requiring EAB such as ZeroSSL)
-- `CF_DNS_API_TOKEN` (Cloudflare `DNS-01`, scope to `Zone:DNS:Edit`)
+- `CF_DNS_API_TOKEN` (Cloudflare `DNS-01`, scope to `Zone:DNS:Edit`; see [acme-providers.md](acme-providers.md) for other providers)
 - `LDAP_BIND_PASSWORD` (for `ldaps://` `auth_bind_user`)

@@ -18,7 +18,8 @@ ldap:
   url: "ldaps://ldap.example.org:636"
   base_dn: "dc=example,dc=org"
   auth_bind_user: "cn=gatekeeper-ro,ou=ServiceAccounts,dc=example,dc=org"
-  bind_password_env: "LDAP_BIND_PASSWORD"
+  # Secret: set LDAP_BIND_PASSWORD as an environment variable at startup (e.g. via docker-compose),
+  # NOT in this file.
   timeout: "10s"
   # ca_cert_file: "/etc/gatekeeper/certs/ldap-ca.pem"
   group_base_dn: "ou=Groups,dc=example,dc=org"

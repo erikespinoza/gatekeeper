@@ -31,7 +31,7 @@ If your LDAP server uses a private/internal CA:
 
 ## Secrets Policy
 
-Never place secrets in YAML config files. Set them as environment variables at startup (e.g., via `docker-compose.yml` or `.env`):
+Plaintext secrets are **banned** in YAML config files and rejected by the validator (`oidc.client_secret`, `ldap.bind_password`, `acme.eab_kid`, `acme.eab_hmac_key`). They **must** be passed as environment variables at startup (e.g., via `docker-compose.yml` or `.env`):
 - `OIDC_CLIENT_SECRET` (optional for PKCE-only public clients)
 - `ACME_EAB_KID` / `ACME_EAB_HMAC_KEY` (optional, only for CAs requiring EAB such as ZeroSSL)
 - `CF_DNS_API_TOKEN` (Cloudflare `DNS-01`, scope to `Zone:DNS:Edit`; see [acme-providers.md](acme-providers.md) for other providers)

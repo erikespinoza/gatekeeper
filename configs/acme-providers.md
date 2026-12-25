@@ -62,9 +62,10 @@ services:
       - CF_DNS_API_TOKEN=${CF_DNS_API_TOKEN:-}
 ```
 
-## Optional: Custom Env Var Names
+## Required Env Vars (Banned in YAML)
 
-`gatekeeper` reads these env vars by default without needing them listed in YAML:
-- `OIDC_CLIENT_SECRET` (override with `oidc.client_secret_env`)
-- `LDAP_BIND_PASSWORD` (override with `ldap.bind_password_env`)
-- `ACME_EAB_KID` / `ACME_EAB_HMAC_KEY` (override with `acme.eab_kid_env` / `acme.eab_hmac_key_env`)
+Secret values **must** be passed as environment variables at startup (e.g., via `docker-compose.yml` or `.env`). Plaintext secret fields (`oidc.client_secret`, `ldap.bind_password`, `acme.eab_kid`, `acme.eab_hmac_key`) are **banned** in YAML and rejected by the validator:
+
+- `OIDC_CLIENT_SECRET` (optional for PKCE-only public clients; rename the env var with `oidc.client_secret_env`)
+- `LDAP_BIND_PASSWORD` (required for `ldaps://`; rename the env var with `ldap.bind_password_env`)
+- `ACME_EAB_KID` / `ACME_EAB_HMAC_KEY` (required only for CAs like ZeroSSL; rename the env vars with `acme.eab_kid_env` / `acme.eab_hmac_key_env`)

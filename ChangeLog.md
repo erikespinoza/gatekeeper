@@ -26,6 +26,7 @@ All notable changes to `gatekeeper` are documented in this file.
 - `internal/authz`: restricted `findUserDN` LDAP filter with `objectClass` (`person`/`posixAccount`/`user`).
 - `cmd/gatekeeper`: wired `/readyz` to real readiness checks (TLS reloader and mTLS CA pool loaded).
 - `internal/acme`: write `key.pem` before `cert.pem` and `fsync` parent directory after atomic rename.
+- `internal/config`: default `server.allowed_extension_ids` to the official Chrome Web Store Secure Shell extension ID (`iodihamcpbpeioajjeobimgagajmlibd`) and uncommented it in both default example configs.
 - `internal/auth`: omit PKCE (`code_challenge`/`code_verifier`) when `OIDC_CLIENT_SECRET` is set (keeping PKCE `S256` for public clients) so confidential clients work with IdPs like Keymaster that forbid combining both, and include a truncated token-endpoint error body (up to 256 bytes) in audit details on non-200 responses.
 - Aligned `README.md`, `configs/README.md`, `configs/standalone/config.yaml.example`, `configs/proxy/config.yaml.example`, `configs/standalone/config.yaml.zerossl.example`, and `docker-compose.yml.proxy` with current behavior (`allowed_extension_ids`, `max_sessions`, `ldap.ca_cert_file` location, `trusted_proxy_cidrs` guidance, ZeroSSL comment, and Traefik labels note).
 

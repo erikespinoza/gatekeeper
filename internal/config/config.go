@@ -27,6 +27,8 @@ const (
 var (
 	DefaultTrustedProxyCIDRs         = []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"}
 	DefaultObservabilityAllowedCIDRs = []string{"127.0.0.1/32", "::1/128"}
+	// DefaultAllowedExtensionIDs allows the official Chrome Web Store Secure Shell (nassh/hterm) extension.
+	DefaultAllowedExtensionIDs = []string{"iodihamcpbpeioajjeobimgagajmlibd"}
 )
 
 type Config struct {
@@ -91,6 +93,7 @@ func Defaults() *Config {
 			MaxSessionAge:             DefaultMaxSessionAge,
 			DialTimeout:               DefaultDialTimeout,
 			ObservabilityAllowedCIDRs: append([]string(nil), DefaultObservabilityAllowedCIDRs...),
+			AllowedExtensionIDs:       append([]string(nil), DefaultAllowedExtensionIDs...),
 		},
 		ACME: ACMEConfig{
 			DirectoryURL:        DefaultLetsEncryptDirectoryURL,
@@ -212,6 +215,7 @@ func Parse(data []byte) (*Config, error) {
 	section := ""
 	listKey := ""
 	obsSeen := false
+	extSeen := false
 	scopesSeen := false
 
 	for idx, raw := range strings.Split(string(data), "\n") {
@@ -259,6 +263,10 @@ func Parse(data []byte) (*Config, error) {
 		if section == "server" && key == "observability_allowed_cidrs" && !obsSeen {
 			obsSeen = true
 			cfg.Server.ObservabilityAllowedCIDRs = nil
+		}
+		if section == "server" && key == "allowed_extension_ids" && !extSeen {
+			extSeen = true
+			cfg.Server.AllowedExtensionIDs = nil
 		}
 		if section == "oidc" && key == "scopes" && !scopesSeen {
 			scopesSeen = true

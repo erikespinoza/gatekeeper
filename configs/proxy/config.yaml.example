@@ -12,9 +12,9 @@ server:
   max_session_age: "16h"
   dial_timeout: "10s"
 
-  # Allowlisted Chrome Secure Shell (hterm/nassh) extension IDs for /cookie and /v4/connect Origin checks.
-  # allowed_extension_ids:
-  #   - "iodihamcpbpeioajjeobimgagajmlibd"
+  # Allowlisted Chrome Secure Shell (hterm/nassh) extension IDs (defaults to official Chrome Web Store ID).
+  allowed_extension_ids:
+    - "iodihamcpbpeioajjeobimgagajmlibd"
 
   # Narrow this to your reverse proxy IP/CIDR on shared corporate networks.
   trusted_proxy_cidrs:

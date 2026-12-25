@@ -41,8 +41,8 @@ type Command interface {
 // ConnectSuccess carries the ASCII session ID sent by the server on /v4/connect.
 type ConnectSuccess []byte
 
-func (c ConnectSuccess) Tag() Tag     { return TagConnectSuccess }
-func (c ConnectSuccess) SID() string  { return string(c) }
+func (c ConnectSuccess) Tag() Tag    { return TagConnectSuccess }
+func (c ConnectSuccess) SID() string { return string(c) }
 func (c ConnectSuccess) Write(w io.Writer) error {
 	if len(c) < SIDLen || len(c) > MaxSIDLen {
 		return fmt.Errorf("%w: SID len %d", ErrBadLen, len(c))
@@ -91,7 +91,7 @@ func (d Data) Write(w io.Writer) error {
 // Ack acknowledges total received bytes.
 type Ack uint64
 
-func (a Ack) Tag() Tag   { return TagAck }
+func (a Ack) Tag() Tag    { return TagAck }
 func (a Ack) Ack() uint64 { return uint64(a) }
 func (a Ack) Write(w io.Writer) error {
 	var buf [TagLen + AckLen]byte

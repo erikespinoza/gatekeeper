@@ -11,6 +11,10 @@ All notable changes to `gatekeeper` are documented in this file.
 - `cmd/gatekeeper`: load `caStore.Refresh(ctx)` synchronously at startup before listening on `:8022` (previously waited for the first 6h refresh tick), remove redundant `go` around `StartRefreshLoop`, and wire `acmeMgr.SetReloader(reloader)` after first-time ACME issuance.
 - `internal/tlsx`: fail closed in `CAStore.GetConfigForClient` if the CA pool is `nil`.
 - `internal/auth`: use HTTP Basic Auth (`client_secret_basic`) on the OIDC token endpoint by default when `ClientSecret` is set (falling back to `client_secret_post` only if discovery advertises `client_secret_post` without `client_secret_basic`), fixing `401` rejections from IdPs like Keymaster.
+- `internal/auth`: hardened `SanitizeReturnTo` to reject backslashes, control characters, and non-single-slash paths (fixes `/\evil.com` open redirect).
+- `internal/server`: replaced substring/wildcard WebSocket `Origin` check with exact `relay_endpoint` origin matching plus `server.allowed_extension_ids` allowlist (empty `Origin` allowed only for `mtls` sessions presenting `X-Gatekeeper-Session`).
+- `internal/server`: always replace session groups from OIDC `userinfo` responses on connect (including empty lists) so removed groups do not linger from the login-time ID token.
+- `internal/config`: strict boolean parsing (`"true"`/`"false"` only), required `https://` `server.relay_endpoint` when `mtls_listen_addr` is enabled, required `https://` `acme.directory_url`, and `gofmt` check in CI.
 
 ## [0.1.0] - 2026-12-25
 

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -285,8 +287,12 @@ func (s *Server) handleV4Connect(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "session revoked or expired", http.StatusUnauthorized)
 			return
 		}
-		if refreshed != nil && len(refreshed.Groups) > 0 {
+		// Always replace groups with what userinfo returned so removed groups
+		// never linger from the login-time ID token.
+		if refreshed != nil {
 			sess.Groups = refreshed.Groups
+		} else {
+			sess.Groups = nil
 		}
 	}
 
@@ -341,13 +347,31 @@ func (s *Server) handleV4Connect(w http.ResponseWriter, r *http.Request) {
 		Outcome:    "allow",
 	})
 
+	allowEmptyOrigin := sess.AuthMethod == "mtls" && strings.TrimSpace(r.Header.Get("X-Gatekeeper-Session")) != ""
 	_ = s.Relay.ServeConnect(w, r, host, port, func(req *http.Request) bool {
-		origin := req.Header.Get("Origin")
-		if origin == "" {
-			return true
-		}
-		return strings.Contains(origin, req.Host) || strings.HasPrefix(origin, "chrome-extension://")
+		return s.isAllowedOrigin(req, allowEmptyOrigin)
 	})
+}
+
+func (s *Server) isAllowedOrigin(req *http.Request, allowEmpty bool) bool {
+	origin := strings.TrimSpace(req.Header.Get("Origin"))
+	if origin == "" {
+		return allowEmpty
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Host)
+	if scheme == "chrome-extension" {
+		return s.Config != nil && slices.Contains(s.Config.Server.AllowedExtensionIDs, host)
+	}
+	expected := strings.ToLower(s.relayEndpoint(req))
+	if expURL, err := url.Parse(expected); err == nil && expURL.Scheme != "" && expURL.Host != "" {
+		return scheme == strings.ToLower(expURL.Scheme) && host == strings.ToLower(expURL.Host)
+	}
+	return false
 }
 
 func (s *Server) lookupSession(r *http.Request) (auth.Session, error) {

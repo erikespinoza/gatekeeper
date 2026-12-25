@@ -107,11 +107,25 @@ type OIDCProvider struct {
 }
 
 // SanitizeReturnTo permits only relative paths beginning with a single '/'.
+// It rejects backslashes, control characters, protocol-relative URLs, and
+// any absolute URL with a scheme or host.
 func SanitizeReturnTo(raw string) string {
 	if raw == "" || !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") {
 		return "/"
 	}
-	if u, err := url.Parse(raw); err != nil || u.Scheme != "" || u.Host != "" {
+	if strings.ContainsRune(raw, '\\') {
+		return "/"
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < 0x20 || raw[i] == 0x7f {
+			return "/"
+		}
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "" || u.Host != "" {
+		return "/"
+	}
+	if !strings.HasPrefix(u.Path, "/") || strings.HasPrefix(u.Path, "//") {
 		return "/"
 	}
 	return raw

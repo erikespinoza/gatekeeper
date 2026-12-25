@@ -246,3 +246,37 @@ rules:
 			metrics.AuthSuccessMTLS.Load(), metrics.AuthzAllow.Load(), metrics.AuthzDeny.Load())
 	}
 }
+
+func TestIsAllowedOrigin(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Server.RelayEndpoint = "https://relay.example.org"
+	cfg.Server.AllowedExtensionIDs = []string{"goodext"}
+	s := &Server{Config: cfg}
+
+	cases := []struct {
+		name       string
+		origin     string
+		allowEmpty bool
+		want       bool
+	}{
+		{"exact relay origin", "https://relay.example.org", false, true},
+		{"subdomain suffix spoof", "https://relay.example.org.attacker.net", false, false},
+		{"query spoof", "https://attacker.net/?relay.example.org", false, false},
+		{"scheme downgrade", "http://relay.example.org", false, false},
+		{"allowed chrome extension", "chrome-extension://goodext", false, true},
+		{"unlisted chrome extension", "chrome-extension://evil", false, false},
+		{"empty origin browser denied", "", false, false},
+		{"empty origin mtls header allowed", "", true, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "https://relay.example.org/v4/connect", nil)
+			if tc.origin != "" {
+				req.Header.Set("Origin", tc.origin)
+			}
+			if got := s.isAllowedOrigin(req, tc.allowEmpty); got != tc.want {
+				t.Fatalf("isAllowedOrigin(%q, allowEmpty=%v) = %v, want %v", tc.origin, tc.allowEmpty, got, tc.want)
+			}
+		})
+	}
+}

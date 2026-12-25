@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"strings"
 	"testing"
 	"time"
 )
@@ -147,9 +146,12 @@ func TestOIDCProvider_PKCEAndUserInfo(t *testing.T) {
 		t.Errorf("untrusted sig err = %v, want ErrInvalidIDToken", err)
 	}
 
-	for _, bad := range []string{"", "//evil.com", "https://evil.com"} {
-		if got := SanitizeReturnTo(bad); !strings.HasPrefix(got, "/") || strings.HasPrefix(got, "//") {
-			t.Errorf("SanitizeReturnTo(%q) = %q, unsafe", bad, got)
+	for _, bad := range []string{"", "//evil.com", `/\evil.com`, "/foo\r\nbar", "/ok\x00bad", "https://evil.com"} {
+		if got := SanitizeReturnTo(bad); got != "/" {
+			t.Errorf("SanitizeReturnTo(%q) = %q, want /", bad, got)
 		}
+	}
+	if got := SanitizeReturnTo("/cookie?ext=abc&path=html/nassh.html"); got != "/cookie?ext=abc&path=html/nassh.html" {
+		t.Errorf("SanitizeReturnTo(valid) = %q", got)
 	}
 }

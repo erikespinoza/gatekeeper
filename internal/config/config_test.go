@@ -50,6 +50,11 @@ func TestParse_RejectsSecretsAndInsecureConfig(t *testing.T) {
 		{"plaintext secret in oidc", "oidc:\n  client_secret: nope\n"},
 		{"non-https issuer_url", "oidc:\n  issuer_url: http://idp.example\n  client_id: x\n"},
 		{"non-https client_ca_url", "tls:\n  client_ca_urls:\n    - http://ca.example/ca.pem\n"},
+		{"non-https acme directory_url", "acme:\n  enabled: true\n  directory_url: http://acme.example/dir\n  domains:\n    - a.example\n  challenge_type: http-01\n"},
+		{"non-https relay_endpoint", "server:\n  relay_endpoint: http://relay.example\n"},
+		{"missing relay_endpoint with mtls", "server:\n  mtls_listen_addr: :8022\ntls:\n  cert_file: a.crt\n  key_file: a.key\n  client_ca_certs:\n    - ca.pem\n"},
+		{"capitalized bool in verify_userinfo_on_connect", "oidc:\n  verify_userinfo_on_connect: True\n"},
+		{"yes bool in acme.enabled", "acme:\n  enabled: yes\n"},
 		{"unknown key", "bogus: true\n"},
 		{"acme disabled without certs", "acme:\n  enabled: false\n"},
 	}

@@ -11,21 +11,21 @@ import (
 )
 
 const (
-	DefaultListenAddr           = ":8443"
-	DefaultMTLSListenAddr       = ":8022"
-	DefaultHTTP01ListenAddr     = ":8080"
-	DefaultMaxSessionAge        = 16 * time.Hour
-	DefaultDialTimeout          = 10 * time.Second
-	DefaultOIDCSessionTTL       = 15 * time.Minute
-	DefaultOIDCTimeout          = 10 * time.Second
+	DefaultListenAddr              = ":8443"
+	DefaultMTLSListenAddr          = ":8022"
+	DefaultHTTP01ListenAddr        = ":8080"
+	DefaultMaxSessionAge           = 16 * time.Hour
+	DefaultDialTimeout             = 10 * time.Second
+	DefaultOIDCSessionTTL          = 15 * time.Minute
+	DefaultOIDCTimeout             = 10 * time.Second
 	DefaultLetsEncryptDirectoryURL = "https://acme-v02.api.letsencrypt.org/directory"
-	DefaultACMEStorageDir       = "/var/lib/gatekeeper/acme"
-	DefaultDNSPropagationDelay  = 60 * time.Second
+	DefaultACMEStorageDir          = "/var/lib/gatekeeper/acme"
+	DefaultDNSPropagationDelay     = 60 * time.Second
 )
 
 var (
-	DefaultTrustedProxyCIDRs          = []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"}
-	DefaultObservabilityAllowedCIDRs  = []string{"127.0.0.1/32", "::1/128"}
+	DefaultTrustedProxyCIDRs         = []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"}
+	DefaultObservabilityAllowedCIDRs = []string{"127.0.0.1/32", "::1/128"}
 )
 
 type Config struct {
@@ -44,6 +44,7 @@ type ServerConfig struct {
 	DialTimeout               time.Duration
 	TrustedProxyCIDRs         []string
 	ObservabilityAllowedCIDRs []string
+	AllowedExtensionIDs       []string
 }
 
 type TLSConfig struct {
@@ -132,10 +133,23 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("tls.client_ca_urls entry %q must use https://", u)
 		}
 	}
-	if c.Server.MTLSListenAddr != "" && len(c.TLS.ClientCACerts) == 0 && len(c.TLS.ClientCAURLs) == 0 {
-		return errors.New("mTLS listener requires tls.client_ca_certs or tls.client_ca_urls")
+	if c.Server.MTLSListenAddr != "" {
+		if len(c.TLS.ClientCACerts) == 0 && len(c.TLS.ClientCAURLs) == 0 {
+			return errors.New("mTLS listener requires tls.client_ca_certs or tls.client_ca_urls")
+		}
+		if strings.TrimSpace(c.Server.RelayEndpoint) == "" {
+			return errors.New("server.relay_endpoint is required when server.mtls_listen_addr is set")
+		}
+	}
+	if ep := strings.TrimSpace(c.Server.RelayEndpoint); ep != "" {
+		if !strings.HasPrefix(strings.ToLower(ep), "https://") {
+			return fmt.Errorf("server.relay_endpoint %q must use https://", ep)
+		}
 	}
 	if c.ACME.Enabled {
+		if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(c.ACME.DirectoryURL)), "https://") {
+			return fmt.Errorf("acme.directory_url %q must use https://", c.ACME.DirectoryURL)
+		}
 		if len(c.ACME.Domains) == 0 {
 			return errors.New("acme.domains must be non-empty when acme.enabled is true")
 		}
@@ -256,6 +270,8 @@ func appendListItem(cfg *Config, section, key, item string, lineNo int) error {
 		cfg.Server.TrustedProxyCIDRs = append(cfg.Server.TrustedProxyCIDRs, item)
 	case "server.observability_allowed_cidrs":
 		cfg.Server.ObservabilityAllowedCIDRs = append(cfg.Server.ObservabilityAllowedCIDRs, item)
+	case "server.allowed_extension_ids":
+		cfg.Server.AllowedExtensionIDs = append(cfg.Server.AllowedExtensionIDs, item)
 	case "tls.client_ca_certs":
 		cfg.TLS.ClientCACerts = append(cfg.TLS.ClientCACerts, item)
 	case "tls.client_ca_urls":
@@ -291,7 +307,7 @@ func applyKV(cfg *Config, section, key, val string, lineNo int) error {
 	case "tls.key_file":
 		cfg.TLS.KeyFile = val
 	case "acme.enabled":
-		cfg.ACME.Enabled = val == "true"
+		cfg.ACME.Enabled, err = parseBool(val)
 	case "acme.directory_url":
 		cfg.ACME.DirectoryURL = val
 	case "acme.storage_dir":
@@ -321,7 +337,7 @@ func applyKV(cfg *Config, section, key, val string, lineNo int) error {
 	case "oidc.ca_cert_file":
 		cfg.OIDC.CACertFile = val
 	case "oidc.verify_userinfo_on_connect":
-		cfg.OIDC.VerifyUserInfoOnConnect = val == "true"
+		cfg.OIDC.VerifyUserInfoOnConnect, err = parseBool(val)
 	case "oidc.session_ttl":
 		cfg.OIDC.SessionTTL, err = time.ParseDuration(val)
 	case "oidc.timeout":
@@ -372,6 +388,17 @@ func splitKV(s string) (key, val string, ok bool) {
 		return "", "", false
 	}
 	return strings.TrimSpace(s[:idx]), strings.TrimSpace(s[idx+1:]), true
+}
+
+func parseBool(s string) (bool, error) {
+	switch s {
+	case "true":
+		return true, nil
+	case "false":
+		return false, nil
+	default:
+		return false, fmt.Errorf("expected \"true\" or \"false\", got %q", s)
+	}
 }
 
 func unquote(s string) string {

@@ -296,7 +296,7 @@ func (s *Server) handleMainCookie(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if ext != "" {
-		s.handleNasshCookieResponse(w, r, ext)
+		s.handleNasshCookieResponse(w, r, ext, sess)
 		return
 	}
 	writeJSON(w, http.StatusOK, cookieResponse{
@@ -306,7 +306,7 @@ func (s *Server) handleMainCookie(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) handleNasshCookieResponse(w http.ResponseWriter, r *http.Request, ext string) {
+func (s *Server) handleNasshCookieResponse(w http.ResponseWriter, r *http.Request, ext string, sess auth.Session) {
 	if s.Config == nil || !slices.Contains(s.Config.Server.AllowedExtensionIDs, ext) {
 		http.Error(w, "extension not allowed", http.StatusForbidden)
 		return
@@ -350,7 +350,8 @@ func (s *Server) handleNasshCookieResponse(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	target := fmt.Sprintf("chrome-extension://%s/%s#%s", ext, extPath, endpoint)
+	// v1 nassh redirect format expects #<user>@<relay-host>[:<relay-port>].
+	target := fmt.Sprintf("chrome-extension://%s/%s#%s@%s", ext, extPath, url.PathEscape(sess.Identity), endpoint)
 	http.Redirect(w, r, target, http.StatusFound)
 }
 

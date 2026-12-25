@@ -335,12 +335,12 @@ func TestHandleMainCookie_NasshContract(t *testing.T) {
 		t.Fatalf("v2 js-redirect got status=%d body=%q", recJS.Code, recJS.Body.String())
 	}
 
-	// v1 redirect returns 302 Location to chrome-extension://.
+	// v1 redirect returns 302 Location to chrome-extension:// with user@endpoint fragment.
 	reqV1 := httptest.NewRequest(http.MethodGet, "/cookie?ext=goodext&path=html/nassh_google_relay.html", nil)
 	reqV1.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: sess.ID})
 	recV1 := httptest.NewRecorder()
 	s.handleMainCookie(recV1, reqV1)
-	if loc := recV1.Header().Get("Location"); recV1.Code != http.StatusFound || loc != "chrome-extension://goodext/html/nassh_google_relay.html#relay.example.org:443" {
+	if loc := recV1.Header().Get("Location"); recV1.Code != http.StatusFound || loc != "chrome-extension://goodext/html/nassh_google_relay.html#alice@relay.example.org:443" {
 		t.Fatalf("v1 redirect got status=%d location=%q", recV1.Code, loc)
 	}
 }

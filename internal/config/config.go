@@ -212,6 +212,7 @@ func Parse(data []byte) (*Config, error) {
 	section := ""
 	listKey := ""
 	obsSeen := false
+	scopesSeen := false
 
 	for idx, raw := range strings.Split(string(data), "\n") {
 		lineNo := idx + 1
@@ -259,6 +260,10 @@ func Parse(data []byte) (*Config, error) {
 			obsSeen = true
 			cfg.Server.ObservabilityAllowedCIDRs = nil
 		}
+		if section == "oidc" && key == "scopes" && !scopesSeen {
+			scopesSeen = true
+			cfg.OIDC.Scopes = nil
+		}
 		if err := applyKV(cfg, section, key, val, lineNo); err != nil {
 			return nil, err
 		}
@@ -294,6 +299,9 @@ func appendListItem(cfg *Config, section, key, item string, lineNo int) error {
 
 func applyKV(cfg *Config, section, key, val string, lineNo int) error {
 	if val == "" {
+		if section == "server" && key == "mtls_listen_addr" {
+			cfg.Server.MTLSListenAddr = ""
+		}
 		return nil
 	}
 	var err error

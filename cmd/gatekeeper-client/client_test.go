@@ -27,7 +27,7 @@ func TestLoadClientExampleConfigs(t *testing.T) {
 
 func TestDialWithFailover_ActiveBeforeBackupAndFailFast(t *testing.T) {
 	var visited []string
-	res, err := dialWithFailover([]string{"a1", "a2"}, []string{"b1"}, func(s string) (string, error) {
+	res, err := dialWithOrder([]string{"a1", "a2"}, []string{"b1"}, func(s string) (string, error) {
 		visited = append(visited, s)
 		if s == "b1" {
 			return "ok", nil
@@ -44,7 +44,7 @@ func TestDialWithFailover_ActiveBeforeBackupAndFailFast(t *testing.T) {
 
 	// Fail fast on HTTP 401.
 	visited = nil
-	_, err = dialWithFailover([]string{"a1", "a2"}, []string{"b1"}, func(s string) (string, error) {
+	_, err = dialWithOrder([]string{"a1", "a2"}, []string{"b1"}, func(s string) (string, error) {
 		visited = append(visited, s)
 		return "", &httpStatusError{Code: http.StatusUnauthorized, Body: "unauthorized"}
 	})
@@ -54,7 +54,7 @@ func TestDialWithFailover_ActiveBeforeBackupAndFailFast(t *testing.T) {
 
 	// Fail fast on expired client certificate.
 	visited = nil
-	_, err = dialWithFailover([]string{"a1", "a2"}, []string{"b1"}, func(s string) (string, error) {
+	_, err = dialWithOrder([]string{"a1", "a2"}, []string{"b1"}, func(s string) (string, error) {
 		visited = append(visited, s)
 		return "", errors.New("remote error: tls: expired certificate")
 	})

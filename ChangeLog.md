@@ -19,6 +19,9 @@ All notable changes to `gatekeeper` are documented in this file.
 - `internal/auth`, `internal/server`: bound OIDC `state` to a short-lived `HttpOnly; Secure; SameSite=Lax` browser cookie (`gatekeeper_oidc_state`) verified in constant time on `/auth/callback` (prevents Login CSRF / session fixation) and capped pending OIDC logins at `1024`.
 - `internal/config`, `cmd/gatekeeper`: added `server.max_sessions` (default `256`) wired to `relayv4.Manager`, and added a 15m `SessionStore.PruneExpired()` loop updating `gatekeeper_active_sessions`.
 - `internal/relayv4`, `internal/server`: upgraded WebSocket and validated `Origin` **before** dialing target SSH, replaced `Session.ws` with `atomic.Pointer` (fixes `Close`/`Run` race), added 30s ping / 90s idle timeout, and bounded live relay contexts to `sess.ExpiresAt`.
+- `cmd/gatekeeper`: keep serving a valid existing ACME certificate on disk when startup renewal cannot reach the CA (instead of blocking startup).
+- `internal/config`: allow explicit `mtls_listen_addr: ""` to disable `:8022`, and replace default `oidc.scopes` on block-style lists instead of appending duplicates.
+- `cmd/gatekeeper-client`: randomized round-robin starting offset across active servers (still trying all active before any backup), local client cert `NotBefore`/`NotAfter` check before dialing, quote-aware `#` comment stripping, overwrite confirmation prompt, and explicit `0700`/`0600` `chmod` on existing config paths.
 
 ## [0.1.0] - 2026-12-25
 

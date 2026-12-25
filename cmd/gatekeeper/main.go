@@ -91,7 +91,9 @@ func run(cfgPath string) error {
 			}
 			acmeMgr.SetReloader(reloader)
 		} else if err := acmeMgr.EnsureCertificate(ctx); err != nil {
-			return fmt.Errorf("initial acme check: %w", err)
+			// A valid certificate is already loaded on disk; keep serving it
+			// and let the periodic renewal loop retry instead of blocking startup.
+			logger.Warn("initial acme renewal failed; serving existing certificate", "error", err)
 		}
 		go acmeMgr.RunRenewalLoop(ctx)
 	} else {

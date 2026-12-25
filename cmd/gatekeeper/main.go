@@ -89,6 +89,7 @@ func run(cfgPath string) error {
 			if err != nil {
 				return err
 			}
+			acmeMgr.SetReloader(reloader)
 		} else if err := acmeMgr.EnsureCertificate(ctx); err != nil {
 			return fmt.Errorf("initial acme check: %w", err)
 		}
@@ -106,7 +107,11 @@ func run(cfgPath string) error {
 		if err != nil {
 			return err
 		}
-		go caStore.StartRefreshLoop(ctx, 6*time.Hour, func(err error) {
+		if err := caStore.Refresh(ctx); err != nil {
+			return fmt.Errorf("initial client CA load: %w", err)
+		}
+		logger.Info("client CA store loaded", "files", len(cfg.TLS.ClientCACerts), "urls", len(cfg.TLS.ClientCAURLs))
+		caStore.StartRefreshLoop(ctx, 6*time.Hour, func(err error) {
 			logger.Error("client CA refresh failed", "error", err)
 		})
 	}

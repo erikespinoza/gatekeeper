@@ -144,10 +144,15 @@ func (s *CAStore) StartRefreshLoop(ctx context.Context, interval time.Duration, 
 }
 
 // GetConfigForClient clones base and attaches the latest CA pool as ClientCAs.
+// It fails closed if no CA pool has been loaded yet.
 func (s *CAStore) GetConfigForClient(base *tls.Config) func(*tls.ClientHelloInfo) (*tls.Config, error) {
 	return func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		pool := s.Pool()
+		if pool == nil {
+			return nil, errors.New("client CA pool not loaded")
+		}
 		cloned := base.Clone()
-		cloned.ClientCAs = s.Pool()
+		cloned.ClientCAs = pool
 		return cloned, nil
 	}
 }

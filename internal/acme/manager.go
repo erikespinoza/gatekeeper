@@ -70,6 +70,12 @@ func NewManager(cfg config.ACMEConfig, reloader *tlsx.CertReloader, logger *slog
 	return m, nil
 }
 
+// SetReloader attaches a CertReloader after initial issuance when none existed
+// at Manager construction time.
+func (m *Manager) SetReloader(r *tlsx.CertReloader) {
+	m.reloader = r
+}
+
 // HTTP01Handler returns the HTTP-01 challenge handler, or nil when not using http-01.
 func (m *Manager) HTTP01Handler() http.Handler {
 	if m.http01 == nil {

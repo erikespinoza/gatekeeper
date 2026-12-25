@@ -7,6 +7,10 @@ All notable changes to `gatekeeper` are documented in this file.
 ### Added
 - `.github/dependabot.yml`: weekly Dependabot updates for `gomod`, `docker`, and `github-actions`.
 
+### Fixed
+- `cmd/gatekeeper`: load `caStore.Refresh(ctx)` synchronously at startup before listening on `:8022` (previously waited for the first 6h refresh tick), remove redundant `go` around `StartRefreshLoop`, and wire `acmeMgr.SetReloader(reloader)` after first-time ACME issuance.
+- `internal/tlsx`: fail closed in `CAStore.GetConfigForClient` if the CA pool is `nil`.
+
 ## [0.1.0] - 2026-12-25
 
 ### Added

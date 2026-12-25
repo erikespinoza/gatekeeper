@@ -193,7 +193,9 @@ func NewOIDCProvider(ctx context.Context, cfg OIDCConfig) (*OIDCProvider, error)
 	return p, nil
 }
 
-// StartAuth generates CSPRNG state, nonce, and S256 PKCE challenge.
+// StartAuth generates CSPRNG state and nonce. For public clients (no
+// ClientSecret), it also generates an S256 PKCE challenge; confidential clients
+// with a ClientSecret omit PKCE for compatibility with IdPs such as Keymaster.
 func (p *OIDCProvider) StartAuth(returnTo, redirectURI string) (string, error) {
 	if redirectURI == "" {
 		redirectURI = p.cfg.RedirectURI
@@ -206,12 +208,15 @@ func (p *OIDCProvider) StartAuth(returnTo, redirectURI string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	verifier, err := randomURLToken(32)
-	if err != nil {
-		return "", err
+	var verifier, challenge string
+	if p.cfg.ClientSecret == "" {
+		verifier, err = randomURLToken(32)
+		if err != nil {
+			return "", err
+		}
+		sum := sha256.Sum256([]byte(verifier))
+		challenge = base64.RawURLEncoding.EncodeToString(sum[:])
 	}
-	sum := sha256.Sum256([]byte(verifier))
-	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
 
 	now := p.now().UTC()
 	p.mu.Lock()
@@ -244,8 +249,10 @@ func (p *OIDCProvider) StartAuth(returnTo, redirectURI string) (string, error) {
 	q.Set("scope", strings.Join(p.cfg.Scopes, " "))
 	q.Set("state", state)
 	q.Set("nonce", nonce)
-	q.Set("code_challenge", challenge)
-	q.Set("code_challenge_method", "S256")
+	if challenge != "" {
+		q.Set("code_challenge", challenge)
+		q.Set("code_challenge_method", "S256")
+	}
 	authURL.RawQuery = q.Encode()
 	return authURL.String(), nil
 }
@@ -268,10 +275,12 @@ func (p *OIDCProvider) HandleCallback(ctx context.Context, code, state string) (
 	}
 
 	form := url.Values{
-		"grant_type":    {"authorization_code"},
-		"code":          {code},
-		"redirect_uri":  {pa.redirectURI},
-		"code_verifier": {pa.codeVerifier},
+		"grant_type":   {"authorization_code"},
+		"code":         {code},
+		"redirect_uri": {pa.redirectURI},
+	}
+	if pa.codeVerifier != "" {
+		form.Set("code_verifier", pa.codeVerifier)
 	}
 	useBasic := p.cfg.ClientSecret != "" && !p.prefersClientSecretPost()
 	if !useBasic {
@@ -294,6 +303,11 @@ func (p *OIDCProvider) HandleCallback(ctx context.Context, code, state string) (
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
+		msg := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(string(body), "\r", " "), "\n", " "))
+		if msg != "" {
+			return nil, "", fmt.Errorf("token endpoint returned status %d: %s", resp.StatusCode, msg)
+		}
 		return nil, "", fmt.Errorf("token endpoint returned status %d", resp.StatusCode)
 	}
 	var tokenResp struct {

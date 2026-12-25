@@ -37,7 +37,7 @@ func TestOIDCProvider_PKCEAndUserInfo(t *testing.T) {
 	wrongKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 
 	var srv *httptest.Server
-	var lastChallenge, lastNonce string
+	var lastNonce string
 	userInfoStatus := http.StatusOK
 	var overrideToken func(nonce string) string
 
@@ -68,9 +68,8 @@ func TestOIDCProvider_PKCEAndUserInfo(t *testing.T) {
 			return
 		}
 		_ = r.ParseForm()
-		sum := sha256.Sum256([]byte(r.Form.Get("code_verifier")))
-		if base64.RawURLEncoding.EncodeToString(sum[:]) != lastChallenge {
-			http.Error(w, "PKCE mismatch", http.StatusBadRequest)
+		if r.Form.Get("code_verifier") != "" {
+			http.Error(w, "unexpected PKCE verifier for confidential client", http.StatusBadRequest)
 			return
 		}
 		tok := ""
@@ -112,7 +111,9 @@ func TestOIDCProvider_PKCEAndUserInfo(t *testing.T) {
 			t.Fatalf("StartAuth() error = %v", err)
 		}
 		u, _ := url.Parse(raw)
-		lastChallenge = u.Query().Get("code_challenge")
+		if u.Query().Get("code_challenge") != "" {
+			t.Fatalf("unexpected code_challenge for confidential client")
+		}
 		lastNonce = u.Query().Get("nonce")
 		return u.Query().Get("state")
 	}

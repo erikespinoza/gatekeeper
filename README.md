@@ -14,7 +14,7 @@ If using a hardware security key (e.g., Titan/YubiKey), append `--ssh-agent=gnub
 
 Add your Chrome Secure Shell extension ID to `server.allowed_extension_ids` in `config.yaml` (required for `/cookie` redirect and WebSocket `Origin` validation). Note: `/v4/reconnect` session resume is not yet implemented, so dropped WebSockets require reconnecting.
 
-Works with **any standard OIDC provider** (Keymaster, Keycloak, Authentik, Okta, Google, Entra ID, etc.) using `/.well-known/openid-configuration`, Authorization Code + PKCE (`S256`), and JWKS verification (`RS256`, `ES256`, `ES384`). By default (`verify_userinfo_on_connect: true`), `gatekeeper` validates the OIDC session against `userinfo` once per new `/v4/connect` connection.
+Works with **any standard OIDC provider** (Keymaster, Keycloak, Authentik, Okta, Google, Entra ID, etc.) using `/.well-known/openid-configuration` and JWKS verification (`RS256`, `ES256`, `ES384`). Public clients (no `OIDC_CLIENT_SECRET`) use Authorization Code + PKCE (`S256`); confidential clients (with `OIDC_CLIENT_SECRET`) use HTTP Basic Auth without PKCE for compatibility with IdPs like Keymaster. By default (`verify_userinfo_on_connect: true`), `gatekeeper` validates the OIDC session against `userinfo` once per new `/v4/connect` connection.
 
 ## OpenSSH Client Usage (`~/.ssh/config`)
 

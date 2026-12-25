@@ -29,7 +29,7 @@ tls:
   # client_ca_certs:
   #   - "/etc/gatekeeper/certs/keymaster-ca.pem"
 
-# Built-in ACME via go-acme/lego (defaults to ZeroSSL).
+# Built-in ACME via go-acme/lego (ZeroSSL explicitly selected here; code default is Let's Encrypt).
 acme:
   enabled: true
   directory_url: "https://acme.zerossl.com/v2/DV90"

@@ -12,6 +12,8 @@ Configure the **SSH relay server options** in the Secure Shell Chrome extension:
 
 If using a hardware security key (e.g., Titan/YubiKey), append `--ssh-agent=gnubby` as needed.
 
+Add your Chrome Secure Shell extension ID to `server.allowed_extension_ids` in `config.yaml` (required for `/cookie` redirect and WebSocket `Origin` validation). Note: `/v4/reconnect` session resume is not yet implemented, so dropped WebSockets require reconnecting.
+
 Works with **any standard OIDC provider** (Keymaster, Keycloak, Authentik, Okta, Google, Entra ID, etc.) using `/.well-known/openid-configuration`, Authorization Code + PKCE (`S256`), and JWKS verification (`RS256`, `ES256`, `ES384`). By default (`verify_userinfo_on_connect: true`), `gatekeeper` validates the OIDC session against `userinfo` once per new `/v4/connect` connection.
 
 ## OpenSSH Client Usage (`~/.ssh/config`)
@@ -49,7 +51,7 @@ If your environment requires a reverse proxy, reference examples are provided un
   - `:8022` — Dedicated X.509 mTLS listener (`/cookie`) requiring `RequireAndVerifyClientCert`, validity window, `ExtKeyUsageClientAuth`, and `Subject.CN`.
   - `:8080` — Plain-HTTP ACME `HTTP-01` listener (started **only** when ACME `http-01` is enabled; map host `80 -> 8080`).
 - **`gatekeeper-client` (CLI `ProxyCommand`):**
-  - Supports multi-server active/backup round-robin failover with bounded per-attempt timeouts (`5s` default), failing fast on HTTP `401`/`403` and expired client certificates.
+  - Supports multi-server active/backup failover (randomized round-robin across active servers, trying every active before any backup) with bounded per-attempt timeouts (`5s` default), failing fast on HTTP `401`/`403` and expired client certificates.
 
 ## Design Goals
 

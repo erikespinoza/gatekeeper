@@ -26,7 +26,7 @@ Deploy-typed example configs live in subdirectories below. Copy the example you 
 
 If your LDAP server uses a private/internal CA:
 1. Mount the CA PEM file read-only into the container (e.g., `/etc/gatekeeper/certs/ldap-ca.pem`).
-2. Set `ldap.ca_cert_file: "/etc/gatekeeper/certs/ldap-ca.pem"` in your RBAC policy (or config).
+2. Set `ldap.ca_cert_file: "/etc/gatekeeper/certs/ldap-ca.pem"` in your RBAC policy file.
 3. Ensure the certificate includes the server hostname in SANs (CN-only certs are rejected by Go TLS).
 
 ## Secrets Policy
@@ -36,3 +36,7 @@ Plaintext secrets are **banned** in YAML config files and rejected by the valida
 - `ACME_EAB_KID` / `ACME_EAB_HMAC_KEY` (optional, only for CAs requiring EAB such as ZeroSSL)
 - `CF_DNS_API_TOKEN` (Cloudflare `DNS-01`, scope to `Zone:DNS:Edit`; see [acme-providers.md](acme-providers.md) for other providers)
 - `LDAP_BIND_PASSWORD` (for `ldaps://` `auth_bind_user`)
+
+## Proxy Mode Caveat
+
+When using `configs/proxy/`, narrow `server.trusted_proxy_cidrs` to the exact IP/CIDR of your reverse proxy on shared networks so other internal hosts cannot spoof `X-Forwarded-For` in audit logs.

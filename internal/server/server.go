@@ -379,6 +379,12 @@ func (s *Server) handleV4Connect(w http.ResponseWriter, r *http.Request) {
 	}
 	sess, err := s.lookupSession(r)
 	if err != nil {
+		s.logAudit(audit.Event{
+			SourceIP: s.clientIP(r),
+			Target:   r.URL.Query().Get("host"),
+			Outcome:  "failure",
+			Detail:   "v4/connect missing or expired session",
+		})
 		http.Error(w, "authentication required", http.StatusUnauthorized)
 		return
 	}
@@ -498,6 +504,12 @@ func (s *Server) handleV4Reconnect(w http.ResponseWriter, r *http.Request) {
 	}
 	sess, err := s.lookupSession(r)
 	if err != nil {
+		s.logAudit(audit.Event{
+			SourceIP: s.clientIP(r),
+			Target:   r.URL.Query().Get("host"),
+			Outcome:  "failure",
+			Detail:   "v4/connect missing or expired session",
+		})
 		http.Error(w, "authentication required", http.StatusUnauthorized)
 		return
 	}
@@ -605,13 +617,17 @@ func (s *Server) logAudit(ev audit.Event) {
 }
 
 func setSessionCookie(w http.ResponseWriter, sess auth.Session) {
+	// SameSite=None; Secure is required so Chrome's chrome-extension:// origin
+	// sends the session cookie on wss://.../v4/connect upgrades. Cross-site
+	// WebSocket hijacking is prevented by the exact Origin + allowed_extension_ids
+	// check in isAllowedOrigin.
 	c := &http.Cookie{
 		Name:     auth.SessionCookieName,
 		Value:    sess.ID,
 		Path:     "/",
 		HttpOnly: true,
 		Secure:   true,
-		SameSite: http.SameSiteLaxMode,
+		SameSite: http.SameSiteNoneMode,
 	}
 	if !sess.ExpiresAt.IsZero() {
 		c.Expires = sess.ExpiresAt

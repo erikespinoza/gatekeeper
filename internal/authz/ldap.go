@@ -2,6 +2,7 @@ package authz
 
 import (
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -59,6 +60,18 @@ func (r *LiveLDAPResolver) dialAndBind(ctx context.Context) (*ldap.Conn, error) 
 		dialer.Deadline = deadline
 	}
 	tlsCfg := tlsx.NewClientConfig(r.rootCAs)
+	// Allow TLS 1.2 (AEAD/ECDHE only) and X25519/P-256 fallback strictly for
+	// older LDAP/AD servers; TLS 1.3 + PQ hybrid groups remain first/preferred.
+	tlsCfg.MinVersion = tls.VersionTLS12
+	tlsCfg.CurvePreferences = append(tlsCfg.CurvePreferences, tls.X25519, tls.CurveP256)
+	tlsCfg.CipherSuites = []uint16{
+		tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+		tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+		tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+		tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+		tls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305,
+		tls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305,
+	}
 	conn, err := ldap.DialURL(
 		r.cfg.URL,
 		ldap.DialWithDialer(dialer),

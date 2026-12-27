@@ -22,7 +22,7 @@ Deploy-typed example configs live in subdirectories below. Copy the example you 
 
 ## Using a Custom Private CA for `ldaps://`
 
-`gatekeeper` enforces `ldaps://` (TLS 1.3) and rejects plaintext `ldap://`. By default, `gcr.io/distroless/static-debian13:nonroot` ships the standard system CA bundle (`/etc/ssl/certs/ca-certificates.crt`), which Go loads automatically.
+`gatekeeper` enforces `ldaps://` (TLS 1.2+ with AEAD cipher suites; TLS 1.3 preferred) and rejects plaintext `ldap://`. By default, `gcr.io/distroless/static-debian13:nonroot` ships the standard system CA bundle (`/etc/ssl/certs/ca-certificates.crt`), which Go loads automatically.
 
 If your LDAP server uses a private/internal CA:
 1. Mount the CA PEM file read-only into the container (e.g., `/etc/gatekeeper/certs/ldap-ca.pem`).

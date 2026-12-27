@@ -11,7 +11,6 @@ import (
 // Request describes a single SSH relay authorization check.
 type Request struct {
 	Identity        string
-	Email           string
 	OIDCGroupClaims []string
 	TargetHost      string
 	TargetPort      int

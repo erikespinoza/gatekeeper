@@ -12,6 +12,8 @@ ldap:
   # Secret: set LDAP_BIND_PASSWORD as an environment variable at startup (e.g. via docker-compose),
   # NOT in this file.
   timeout: "10s"
+  # Optional lookup cache TTL (disabled by default; e.g., "60s" to reduce LDAP load).
+  # cache_ttl: "0s"
   # Optional private CA (uses system ca-certificates when omitted):
   # ca_cert_file: "/etc/gatekeeper/certs/ldap-ca.pem"
   group_base_dn: "ou=Groups,dc=example,dc=org"

@@ -84,6 +84,18 @@ func TestPolicyValidation_RejectsUnsafeRules(t *testing.T) {
 			name: "plaintext bind_password rejected",
 			yaml: "ldap:\n  url: \"ldaps://ldap.example.org:636\"\n  base_dn: \"dc=example,dc=org\"\n  auth_bind_user: \"cn=ro,dc=example,dc=org\"\n  bind_password: \"secret\"\nrules:\n  - subjects: [\"*\"]\n    targets: [\"*\"]\n",
 		},
+		{
+			name: "undefined static subject group rejected",
+			yaml: "rules:\n  - subjects: [\"@ops\"]\n    targets: [\"*\"]\n",
+		},
+		{
+			name: "undefined static target group rejected",
+			yaml: "rules:\n  - subjects: [\"*\"]\n    targets: [\"@prod\"]\n",
+		},
+		{
+			name: "negative ldap cache_ttl rejected",
+			yaml: "ldap:\n  url: \"ldaps://ldap.example.org:636\"\n  base_dn: \"dc=example,dc=org\"\n  auth_bind_user: \"cn=ro,dc=example,dc=org\"\n  cache_ttl: \"-10s\"\nrules:\n  - subjects: [\"*\"]\n    targets: [\"*\"]\n",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

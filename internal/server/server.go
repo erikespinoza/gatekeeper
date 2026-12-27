@@ -496,7 +496,6 @@ func (s *Server) handleV4Connect(w http.ResponseWriter, r *http.Request) {
 	}
 	dec, err := s.Authorizer.Authorize(r.Context(), authz.Request{
 		Identity:        sess.Identity,
-		Email:           sess.Email,
 		OIDCGroupClaims: sess.Groups,
 		TargetHost:      host,
 		TargetPort:      port,

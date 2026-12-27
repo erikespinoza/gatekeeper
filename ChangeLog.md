@@ -39,6 +39,7 @@ All notable changes to `gatekeeper` are documented in this file.
 - `internal/server`, `cmd/gatekeeper-client`: enforce `sess.ExpiresAt` deadline on live OIDC relays when `verify_userinfo_on_connect: false` (or `userinfo_reverify_interval: 0`), stop `watchAndRenewClientCert` on terminal `401`/`403` renewal rejections, and fix `handleV4Reconnect`'s 401 audit log (`Target: sid`, `Outcome: "reconnect_deny"`, `Detail: "v4/reconnect missing or expired session"`).
 - `internal/authz`: allow TLS 1.2 (AEAD/ECDHE cipher suites only) and `X25519`/`P-256` key-exchange fallback strictly on outbound `ldaps://` connections for older LDAP/AD compatibility; TLS 1.3 + post-quantum hybrid groups (`X25519MLKEM768`, `SecP384r1MLKEM1024`, `P-384`, `P-521`) remain preferred first, all other connections stay TLS 1.3-only, and custom CA support via `ldap.ca_cert_file` is unchanged.
 - `internal/auth`: validate OIDC ID token `azp` claim (must match `client_id` when present, required when `aud` has multiple entries per OIDC Core §3.1.3.7) and reject `iat` values more than `5m` in the future.
+- `internal/authz`, `internal/server`: fail `Policy.Validate()` on undefined static `@group` references in rules (dynamic `@oidc-`/`@ldap-` groups excluded), remove unused `authz.Request.Email` plumbing, and add optional bounded TTL caching for LDAP lookups (`ldap.cache_ttl`, default `0s` / disabled, errors never cached).
 
 ## [0.1.0] - 2026-12-25
 

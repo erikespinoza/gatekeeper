@@ -41,6 +41,7 @@ type LDAPConfig struct {
 	AuthBindUser    string
 	BindPasswordEnv string
 	Timeout         time.Duration
+	CacheTTL        time.Duration
 	CACertFile      string
 	GroupBaseDN     string
 	UserNetgroupDN  string
@@ -209,6 +210,12 @@ func ParsePolicy(data []byte) (*Policy, error) {
 					return nil, fmt.Errorf("line %d: invalid ldap.timeout %q: %w", lineNo, val, err)
 				}
 				p.LDAP.Timeout = d
+			case "cache_ttl":
+				d, err := time.ParseDuration(val)
+				if err != nil {
+					return nil, fmt.Errorf("line %d: invalid ldap.cache_ttl %q: %w", lineNo, val, err)
+				}
+				p.LDAP.CacheTTL = d
 			case "ca_cert_file":
 				p.LDAP.CACertFile = val
 			case "group_base_dn":
@@ -344,6 +351,16 @@ func (p *Policy) Validate() error {
 		if p.LDAP.Timeout <= 0 {
 			return errors.New("ldap.timeout must be > 0")
 		}
+		if p.LDAP.CacheTTL < 0 {
+			return errors.New("ldap.cache_ttl must be >= 0")
+		}
+	}
+
+	staticUserGroups := make(map[string]struct{})
+	for _, groups := range p.Users {
+		for _, g := range groups {
+			staticUserGroups[strings.TrimSpace(g)] = struct{}{}
+		}
 	}
 
 	for i, r := range p.Rules {
@@ -352,6 +369,26 @@ func (p *Policy) Validate() error {
 		}
 		if len(r.Targets) == 0 {
 			return fmt.Errorf("rule[%d]: targets must not be empty", i)
+		}
+		for _, s := range r.Subjects {
+			if strings.HasPrefix(s, "@") {
+				name := strings.TrimPrefix(s, "@")
+				if !HasReservedPrefix(name) {
+					if _, ok := staticUserGroups[name]; !ok {
+						return fmt.Errorf("rule[%d]: undefined static subject group %q", i, s)
+					}
+				}
+			}
+		}
+		for _, t := range r.Targets {
+			if strings.HasPrefix(t, "@") {
+				name := strings.TrimPrefix(t, "@")
+				if !HasReservedPrefix(name) {
+					if _, ok := p.Targets[name]; !ok {
+						return fmt.Errorf("rule[%d]: undefined static target group %q", i, t)
+					}
+				}
+			}
 		}
 		for _, port := range r.Ports {
 			if port < 1 || port > 65535 {

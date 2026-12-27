@@ -9,19 +9,76 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/go-ldap/ldap/v3"
 
 	"github.com/erikespinoza/gatekeeper/internal/tlsx"
 )
 
-const maxNetgroupDepth = 16
+const (
+	maxNetgroupDepth = 16
+	maxLDAPCacheSize = 4096
+)
 
-// LiveLDAPResolver queries an LDAPS directory using TLS 1.3 + SecureKEX and
-// bounded timeouts on every dial and search.
+type ldapCacheEntry struct {
+	groups    []string
+	member    bool
+	expiresAt time.Time
+}
+
+// LiveLDAPResolver queries an LDAPS directory using TLS 1.3 (with TLS 1.2
+// AEAD/ECDHE and X25519/P-256 fallback) and bounded timeouts on every dial and search.
 type LiveLDAPResolver struct {
 	cfg     *LDAPConfig
 	rootCAs *x509.CertPool
+	now     func() time.Time
+
+	cacheMu sync.Mutex
+	cache   map[string]ldapCacheEntry
+}
+
+func (r *LiveLDAPResolver) cacheGet(key string) (ldapCacheEntry, bool) {
+	if r.cfg.CacheTTL <= 0 {
+		return ldapCacheEntry{}, false
+	}
+	now := r.now()
+	r.cacheMu.Lock()
+	defer r.cacheMu.Unlock()
+	ent, ok := r.cache[key]
+	if !ok {
+		return ldapCacheEntry{}, false
+	}
+	if !ent.expiresAt.After(now) {
+		delete(r.cache, key)
+		return ldapCacheEntry{}, false
+	}
+	return ent, true
+}
+
+func (r *LiveLDAPResolver) cachePut(key string, ent ldapCacheEntry) {
+	if r.cfg.CacheTTL <= 0 {
+		return
+	}
+	now := r.now()
+	ent.expiresAt = now.Add(r.cfg.CacheTTL)
+	r.cacheMu.Lock()
+	defer r.cacheMu.Unlock()
+	if r.cache == nil {
+		r.cache = make(map[string]ldapCacheEntry)
+	}
+	if len(r.cache) >= maxLDAPCacheSize {
+		for k, v := range r.cache {
+			if !v.expiresAt.After(now) {
+				delete(r.cache, k)
+			}
+		}
+		if len(r.cache) >= maxLDAPCacheSize {
+			return
+		}
+	}
+	r.cache[key] = ent
 }
 
 // NewLiveLDAPResolver validates the LDAP configuration and loads any custom CA
@@ -47,6 +104,7 @@ func NewLiveLDAPResolver(cfg *LDAPConfig) (*LiveLDAPResolver, error) {
 	return &LiveLDAPResolver{
 		cfg:     cfg,
 		rootCAs: rootCAs,
+		now:     time.Now,
 	}, nil
 }
 
@@ -95,6 +153,10 @@ func (r *LiveLDAPResolver) UserGroups(ctx context.Context, username string) ([]s
 	if r.cfg.GroupBaseDN == "" {
 		return nil, nil
 	}
+	cacheKey := "ug:" + username
+	if ent, ok := r.cacheGet(cacheKey); ok {
+		return append([]string(nil), ent.groups...), nil
+	}
 	conn, err := r.dialAndBind(ctx)
 	if err != nil {
 		return nil, err
@@ -139,6 +201,7 @@ func (r *LiveLDAPResolver) UserGroups(ctx context.Context, username string) ([]s
 			groups = append(groups, cn)
 		}
 	}
+	r.cachePut(cacheKey, ldapCacheEntry{groups: append([]string(nil), groups...)})
 	return groups, nil
 }
 
@@ -163,15 +226,24 @@ func (r *LiveLDAPResolver) UserInNetgroup(ctx context.Context, netgroup, usernam
 	if r.cfg.UserNetgroupDN == "" {
 		return false, nil
 	}
+	cacheKey := "ung:" + netgroup + ":" + username
+	if ent, ok := r.cacheGet(cacheKey); ok {
+		return ent.member, nil
+	}
 	conn, err := r.dialAndBind(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer conn.Close()
 
-	return r.searchNetgroup(conn, r.cfg.UserNetgroupDN, netgroup, func(t netgroupTriple) bool {
+	found, err := r.searchNetgroup(conn, r.cfg.UserNetgroupDN, netgroup, func(t netgroupTriple) bool {
 		return matchTripleField(t.user, username)
 	}, map[string]bool{}, 0)
+	if err != nil {
+		return false, err
+	}
+	r.cachePut(cacheKey, ldapCacheEntry{member: found})
+	return found, nil
 }
 
 // HostInNetgroup checks RFC 2307 nisNetgroup host membership with cycle protection.
@@ -179,16 +251,25 @@ func (r *LiveLDAPResolver) HostInNetgroup(ctx context.Context, netgroup, host st
 	if r.cfg.HostNetgroupDN == "" {
 		return false, nil
 	}
+	lowerHost := strings.ToLower(strings.TrimSpace(host))
+	cacheKey := "hng:" + netgroup + ":" + lowerHost
+	if ent, ok := r.cacheGet(cacheKey); ok {
+		return ent.member, nil
+	}
 	conn, err := r.dialAndBind(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer conn.Close()
 
-	lowerHost := strings.ToLower(strings.TrimSpace(host))
-	return r.searchNetgroup(conn, r.cfg.HostNetgroupDN, netgroup, func(t netgroupTriple) bool {
+	found, err := r.searchNetgroup(conn, r.cfg.HostNetgroupDN, netgroup, func(t netgroupTriple) bool {
 		return matchTripleField(strings.ToLower(t.host), lowerHost)
 	}, map[string]bool{}, 0)
+	if err != nil {
+		return false, err
+	}
+	r.cachePut(cacheKey, ldapCacheEntry{member: found})
+	return found, nil
 }
 
 func (r *LiveLDAPResolver) searchNetgroup(

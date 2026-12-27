@@ -450,6 +450,8 @@ func watchAndRenewClientCert(ctx context.Context, cfg *clientConfig, rootCAs *x5
 			if resp.StatusCode == http.StatusOK {
 				lastCertMod = ci.ModTime()
 				lastKeyMod = ki.ModTime()
+			} else if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+				return
 			}
 		}
 	}

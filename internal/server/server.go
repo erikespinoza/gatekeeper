@@ -573,11 +573,55 @@ func (s *Server) startRelayAuthWatcher(ctx context.Context, cancel context.Cance
 			}
 		}()
 	case "oidc":
+		enforceExpiry := func() {
+			if sess.ExpiresAt.IsZero() {
+				return
+			}
+			d := sess.ExpiresAt.Sub(s.currentTime().UTC())
+			if d <= 0 {
+				s.Sessions.Delete(sess.ID)
+				if s.Metrics != nil {
+					s.Metrics.ActiveSessions.Store(int64(s.Sessions.Count()))
+				}
+				s.logAudit(audit.Event{
+					Identity:   sess.Identity,
+					AuthMethod: sess.AuthMethod,
+					SourceIP:   sourceIP,
+					Outcome:    "session_revoked",
+					Detail:     "oidc session expired",
+				})
+				cancel()
+				return
+			}
+			go func() {
+				timer := time.NewTimer(d)
+				defer timer.Stop()
+				select {
+				case <-ctx.Done():
+					return
+				case <-timer.C:
+					s.Sessions.Delete(sess.ID)
+					if s.Metrics != nil {
+						s.Metrics.ActiveSessions.Store(int64(s.Sessions.Count()))
+					}
+					s.logAudit(audit.Event{
+						Identity:   sess.Identity,
+						AuthMethod: sess.AuthMethod,
+						SourceIP:   sourceIP,
+						Outcome:    "session_revoked",
+						Detail:     "oidc session expired",
+					})
+					cancel()
+				}
+			}()
+		}
 		if s.Config == nil || !s.Config.OIDC.VerifyUserInfoOnConnect || s.OIDC == nil {
+			enforceExpiry()
 			return
 		}
 		interval := s.Config.OIDC.UserInfoReverifyInterval
 		if interval <= 0 {
+			enforceExpiry()
 			return
 		}
 		go func() {
@@ -622,9 +666,9 @@ func (s *Server) handleV4Reconnect(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.logAudit(audit.Event{
 			SourceIP: s.clientIP(r),
-			Target:   r.URL.Query().Get("host"),
-			Outcome:  "failure",
-			Detail:   "v4/connect missing or expired session",
+			Target:   strings.TrimSpace(r.URL.Query().Get("sid")),
+			Outcome:  "reconnect_deny",
+			Detail:   "v4/reconnect missing or expired session",
 		})
 		http.Error(w, "authentication required", http.StatusUnauthorized)
 		return

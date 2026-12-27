@@ -36,6 +36,7 @@ All notable changes to `gatekeeper` are documented in this file.
 - `internal/config`: switched `server.max_sessions` parsing from `fmt.Sscanf` to `strconv.Atoi` (rejecting trailing non-digits) and raised `DefaultMaxSessions` from `256` to `1024` (updated example configs to match).
 - `internal/auth`, `internal/config`, `internal/server`, `cmd/gatekeeper-client`: added live session enforcement — periodic OIDC `userinfo` re-verification on active relays (`oidc.userinfo_reverify_interval`, default `15m`, `0` disables) and client-driven mTLS cert-renewal polling (`os.Stat` every `30s`) that extends matching-CN sessions via `/cookie` with `X-Gatekeeper-Session` up to `min(CreatedAt + max_session_age, cert.NotAfter)` while failing closed on mismatch.
 - Documented in `README.md`, `configs/client/config.yaml.example`, and `configs/client/config.active-standby.yaml.example` that sessions are in-memory per daemon (each server must advertise a unique `server.relay_endpoint` or use sticky LB) and that active server selection uses randomized round-robin order.
+- `internal/server`, `cmd/gatekeeper-client`: enforce `sess.ExpiresAt` deadline on live OIDC relays when `verify_userinfo_on_connect: false` (or `userinfo_reverify_interval: 0`), stop `watchAndRenewClientCert` on terminal `401`/`403` renewal rejections, and fix `handleV4Reconnect`'s 401 audit log (`Target: sid`, `Outcome: "reconnect_deny"`, `Detail: "v4/reconnect missing or expired session"`).
 
 ## [0.1.0] - 2026-12-25
 

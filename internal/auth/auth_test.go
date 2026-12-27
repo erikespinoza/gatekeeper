@@ -90,7 +90,22 @@ func TestSessionStoreAndMTLSTTL(t *testing.T) {
 	if _, err := store.Get(s.ID); err != nil {
 		t.Fatalf("Get() error = %v", err)
 	}
+	extended := now.Add(3 * time.Hour)
+	updated, ok := store.UpdateExpiry(s.ID, extended)
+	if !ok || !updated.ExpiresAt.Equal(extended) {
+		t.Fatalf("UpdateExpiry() = (%+v, %v), want %v", updated, ok, extended)
+	}
+	if _, ok := store.UpdateExpiry("missing", extended); ok {
+		t.Error("UpdateExpiry(missing) succeeded, want false")
+	}
 	now = now.Add(2 * time.Hour)
+	if _, err := store.Get(s.ID); err != nil {
+		t.Fatalf("Get(after extend) error = %v", err)
+	}
+	now = now.Add(2 * time.Hour)
+	if _, ok := store.UpdateExpiry(s.ID, now.Add(time.Hour)); ok {
+		t.Error("UpdateExpiry(expired) succeeded, want false")
+	}
 	if _, err := store.Get(s.ID); !errors.Is(err, ErrSessionNotFound) {
 		t.Errorf("Get(expired) = %v, want ErrSessionNotFound", err)
 	}

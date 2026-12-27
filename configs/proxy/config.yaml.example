@@ -8,7 +8,7 @@ server:
   listen_addr: ":8443"
   mtls_listen_addr: ":8022"
   relay_endpoint: "https://relay.example.org"
-  max_sessions: 256
+  max_sessions: 1024
   max_session_age: "16h"
   reconnect_grace: "2m"
   dial_timeout: "10s"
@@ -47,6 +47,7 @@ oidc:
   client_id: "gatekeeper"
   scopes: ["openid", "email", "profile", "groups"]
   verify_userinfo_on_connect: true
+  userinfo_reverify_interval: "15m"
   session_ttl: "15m"
   timeout: "10s"
 

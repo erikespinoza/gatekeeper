@@ -27,17 +27,18 @@ import (
 // Server serves both the main HTTPS listener (:8443) and dedicated mTLS
 // listener (:8022) in-process.
 type Server struct {
-	Config     *config.Config
-	Sessions   *auth.SessionStore
-	OIDC       *auth.OIDCProvider
-	Authorizer *authz.Authorizer
-	Relay      *relayv4.Manager
-	Audit      *audit.Logger
-	Metrics    *httpx.Metrics
-	Proxy      *httpx.ProxyConfig
-	Allowlist  []netip.Prefix
-	Ready      func() bool
-	now        func() time.Time
+	Config            *config.Config
+	Sessions          *auth.SessionStore
+	OIDC              *auth.OIDCProvider
+	Authorizer        *authz.Authorizer
+	Relay             *relayv4.Manager
+	Audit             *audit.Logger
+	Metrics           *httpx.Metrics
+	Proxy             *httpx.ProxyConfig
+	Allowlist         []netip.Prefix
+	Ready             func() bool
+	now               func() time.Time
+	mtlsCheckInterval time.Duration
 }
 
 type cookieResponse struct {
@@ -249,6 +250,52 @@ func (s *Server) handleMTLSCookie(w http.ResponseWriter, r *http.Request) {
 	if s.Config != nil && s.Config.Server.MaxSessionAge > 0 {
 		maxTTL = s.Config.Server.MaxSessionAge
 	}
+
+	if renewID := strings.TrimSpace(r.Header.Get("X-Gatekeeper-Session")); renewID != "" {
+		existing, err := s.Sessions.Get(renewID)
+		if err != nil || existing.AuthMethod != "mtls" || existing.Identity != ident.Username {
+			if s.Metrics != nil {
+				s.Metrics.AuthFailureMTLS.Add(1)
+			}
+			s.logAudit(audit.Event{
+				Identity:   ident.Username,
+				AuthMethod: "mtls",
+				SourceIP:   s.clientIP(r),
+				Outcome:    "failure",
+				Detail:     "mtls session renewal rejected",
+			})
+			http.Error(w, "session renewal rejected", http.StatusUnauthorized)
+			return
+		}
+		hardCap := existing.CreatedAt.Add(maxTTL)
+		newExp := ident.NotAfter.UTC()
+		if hardCap.Before(newExp) {
+			newExp = hardCap
+		}
+		if !newExp.After(now) {
+			http.Error(w, "session max age reached", http.StatusUnauthorized)
+			return
+		}
+		updated, ok := s.Sessions.UpdateExpiry(existing.ID, newExp)
+		if !ok {
+			http.Error(w, "session renewal rejected", http.StatusUnauthorized)
+			return
+		}
+		s.logAudit(audit.Event{
+			Identity:   updated.Identity,
+			AuthMethod: "mtls",
+			SourceIP:   s.clientIP(r),
+			Outcome:    "mtls_renew",
+		})
+		setSessionCookie(w, updated)
+		writeJSON(w, http.StatusOK, cookieResponse{
+			Endpoint:  s.relayEndpoint(r),
+			SessionID: updated.ID,
+			Identity:  updated.Identity,
+		})
+		return
+	}
+
 	ttl := auth.MTLSTTL(maxTTL, ident.NotAfter, now)
 	if ttl <= 0 {
 		http.Error(w, "client certificate expired", http.StatusUnauthorized)
@@ -485,17 +532,86 @@ func (s *Server) handleV4Connect(w http.ResponseWriter, r *http.Request) {
 		Outcome:    "allow",
 	})
 
-	req := r
-	if !sess.ExpiresAt.IsZero() {
-		ctx, cancel := context.WithDeadline(r.Context(), sess.ExpiresAt)
-		defer cancel()
-		req = r.WithContext(ctx)
-	}
+	relayCtx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	s.startRelayAuthWatcher(relayCtx, cancel, sess, s.clientIP(r))
+	req := r.WithContext(relayCtx)
 
 	allowEmptyOrigin := sess.AuthMethod == "mtls" && strings.TrimSpace(r.Header.Get("X-Gatekeeper-Session")) != ""
 	_ = s.Relay.ServeConnectOwned(w, req, sess.Identity, host, port, func(r *http.Request) bool {
 		return s.isAllowedOrigin(r, allowEmptyOrigin)
 	})
+}
+
+func (s *Server) startRelayAuthWatcher(ctx context.Context, cancel context.CancelFunc, sess auth.Session, sourceIP string) {
+	switch sess.AuthMethod {
+	case "mtls":
+		interval := s.mtlsCheckInterval
+		if interval <= 0 {
+			interval = 30 * time.Second
+		}
+		go func() {
+			ticker := time.NewTicker(interval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					if _, err := s.Sessions.Get(sess.ID); err != nil {
+						s.logAudit(audit.Event{
+							Identity:   sess.Identity,
+							AuthMethod: sess.AuthMethod,
+							SourceIP:   sourceIP,
+							Outcome:    "session_revoked",
+							Detail:     "mtls session expired or removed",
+						})
+						cancel()
+						return
+					}
+				}
+			}
+		}()
+	case "oidc":
+		if s.Config == nil || !s.Config.OIDC.VerifyUserInfoOnConnect || s.OIDC == nil {
+			return
+		}
+		interval := s.Config.OIDC.UserInfoReverifyInterval
+		if interval <= 0 {
+			return
+		}
+		go func() {
+			ticker := time.NewTicker(interval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					refreshed, err := s.OIDC.VerifyUserInfo(ctx, sess.AccessToken)
+					if err != nil || (refreshed != nil && refreshed.Subject != "" && refreshed.Subject != sess.Identity) {
+						s.Sessions.Delete(sess.ID)
+						if s.Metrics != nil {
+							s.Metrics.ActiveSessions.Store(int64(s.Sessions.Count()))
+						}
+						detail := "userinfo subject mismatch"
+						if err != nil {
+							detail = "userinfo rejected: " + err.Error()
+						}
+						s.logAudit(audit.Event{
+							Identity:   sess.Identity,
+							AuthMethod: sess.AuthMethod,
+							SourceIP:   sourceIP,
+							Outcome:    "session_revoked",
+							Detail:     detail,
+						})
+						cancel()
+						return
+					}
+				}
+			}
+		}()
+	}
 }
 
 func (s *Server) handleV4Reconnect(w http.ResponseWriter, r *http.Request) {

@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestLoadExampleConfigs(t *testing.T) {
 	standalone, err := LoadFile("../../configs/standalone/config.yaml.example")
@@ -10,8 +13,14 @@ func TestLoadExampleConfigs(t *testing.T) {
 	if !standalone.UsesHTTP01() {
 		t.Error("expected standalone example to use HTTP-01")
 	}
+	if standalone.Server.MaxSessions != DefaultMaxSessions || DefaultMaxSessions != 1024 {
+		t.Errorf("standalone max_sessions = %d (default %d), want 1024", standalone.Server.MaxSessions, DefaultMaxSessions)
+	}
 	if !standalone.OIDC.VerifyUserInfoOnConnect {
 		t.Error("expected verify_userinfo_on_connect to default true")
+	}
+	if standalone.OIDC.UserInfoReverifyInterval != DefaultUserInfoReverifyInterval || DefaultUserInfoReverifyInterval != 15*time.Minute {
+		t.Errorf("userinfo_reverify_interval = %v (default %v), want 15m", standalone.OIDC.UserInfoReverifyInterval, DefaultUserInfoReverifyInterval)
 	}
 	if standalone.ACME.DirectoryURL != DefaultLetsEncryptDirectoryURL {
 		t.Errorf("standalone directory_url = %q, want %q", standalone.ACME.DirectoryURL, DefaultLetsEncryptDirectoryURL)
@@ -55,6 +64,9 @@ func TestParse_RejectsSecretsAndInsecureConfig(t *testing.T) {
 		{"missing relay_endpoint with mtls", "server:\n  mtls_listen_addr: :8022\ntls:\n  cert_file: a.crt\n  key_file: a.key\n  client_ca_certs:\n    - ca.pem\n"},
 		{"capitalized bool in verify_userinfo_on_connect", "oidc:\n  verify_userinfo_on_connect: True\n"},
 		{"yes bool in acme.enabled", "acme:\n  enabled: yes\n"},
+		{"trailing garbage in max_sessions", "server:\n  max_sessions: 256abc\n"},
+		{"negative max_sessions", "server:\n  max_sessions: -1\n"},
+		{"negative userinfo_reverify_interval", "oidc:\n  issuer_url: https://idp.example\n  client_id: x\n  userinfo_reverify_interval: -1m\n"},
 		{"unknown key", "bogus: true\n"},
 		{"acme disabled without certs", "acme:\n  enabled: false\n"},
 	}

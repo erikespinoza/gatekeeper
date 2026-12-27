@@ -203,8 +203,11 @@ func (s *Session) AttachAndReplay(ws *websocket.Conn, clientAck uint64) error {
 		_ = ws.Close()
 		return ErrAckOutOfWindow
 	}
+
+	s.wmu.Lock()
 	missed, ok := s.replay.SliceFrom(clientAck)
 	if !ok {
+		s.wmu.Unlock()
 		_ = ws.WriteControl(
 			websocket.CloseMessage,
 			websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "ack out of buffer window"),
@@ -214,7 +217,6 @@ func (s *Session) AttachAndReplay(ws *websocket.Conn, clientAck uint64) error {
 		return ErrAckOutOfWindow
 	}
 
-	s.wmu.Lock()
 	gen := s.wsGen.Add(1)
 	old := s.ws.Swap(ws)
 	if old != nil {
@@ -338,8 +340,10 @@ func (s *Session) runSSHManaged(errc chan<- error) {
 	for {
 		n, err := s.ssh.Read(buf)
 		if n > 0 {
-			s.replay.Append(buf[:n])
+			// Hold wmu across replay.Append and the socket write so
+			// AttachAndReplay cannot drop or duplicate bytes across swap.
 			s.wmu.Lock()
+			s.replay.Append(buf[:n])
 			ws := s.ws.Load()
 			gen := s.wsGen.Load()
 			if ws != nil {

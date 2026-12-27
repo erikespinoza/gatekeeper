@@ -9,7 +9,7 @@ server:
   listen_addr: ":8443"
   mtls_listen_addr: ":8022"
   relay_endpoint: "https://relay.example.org"
-  max_sessions: 256
+  max_sessions: 1024
   max_session_age: "16h"
   reconnect_grace: "2m"
   dial_timeout: "10s"
@@ -58,6 +58,8 @@ oidc:
   scopes: ["openid", "email", "profile", "groups"]
   # Default true: validates session against issuer userinfo on every new /v4/connect.
   verify_userinfo_on_connect: true
+  # Background userinfo re-verification interval for live OIDC relays (0 disables).
+  userinfo_reverify_interval: "15m"
   # Used only when verify_userinfo_on_connect is false (capped at min(session_ttl, id_token.exp)).
   session_ttl: "15m"
   timeout: "10s"

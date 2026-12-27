@@ -6,23 +6,25 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
 
 const (
-	DefaultListenAddr              = ":8443"
-	DefaultMTLSListenAddr          = ":8022"
-	DefaultHTTP01ListenAddr        = ":8080"
-	DefaultMaxSessions             = 256
-	DefaultMaxSessionAge           = 16 * time.Hour
-	DefaultReconnectGrace          = 2 * time.Minute
-	DefaultDialTimeout             = 10 * time.Second
-	DefaultOIDCSessionTTL          = 15 * time.Minute
-	DefaultOIDCTimeout             = 10 * time.Second
-	DefaultLetsEncryptDirectoryURL = "https://acme-v02.api.letsencrypt.org/directory"
-	DefaultACMEStorageDir          = "/var/lib/gatekeeper/acme"
-	DefaultDNSPropagationDelay     = 60 * time.Second
+	DefaultListenAddr               = ":8443"
+	DefaultMTLSListenAddr           = ":8022"
+	DefaultHTTP01ListenAddr         = ":8080"
+	DefaultMaxSessions              = 1024
+	DefaultMaxSessionAge            = 16 * time.Hour
+	DefaultReconnectGrace           = 2 * time.Minute
+	DefaultDialTimeout              = 10 * time.Second
+	DefaultOIDCSessionTTL           = 15 * time.Minute
+	DefaultUserInfoReverifyInterval = 15 * time.Minute
+	DefaultOIDCTimeout              = 10 * time.Second
+	DefaultLetsEncryptDirectoryURL  = "https://acme-v02.api.letsencrypt.org/directory"
+	DefaultACMEStorageDir           = "/var/lib/gatekeeper/acme"
+	DefaultDNSPropagationDelay      = 60 * time.Second
 )
 
 var (
@@ -74,15 +76,16 @@ type ACMEConfig struct {
 }
 
 type OIDCConfig struct {
-	IssuerURL               string
-	ClientID                string
-	ClientSecretEnv         string
-	RedirectURI             string
-	Scopes                  []string
-	CACertFile              string
-	VerifyUserInfoOnConnect bool
-	SessionTTL              time.Duration
-	Timeout                 time.Duration
+	IssuerURL                string
+	ClientID                 string
+	ClientSecretEnv          string
+	RedirectURI              string
+	Scopes                   []string
+	CACertFile               string
+	VerifyUserInfoOnConnect  bool
+	UserInfoReverifyInterval time.Duration
+	SessionTTL               time.Duration
+	Timeout                  time.Duration
 }
 
 // Defaults returns a Config populated with secure defaults.
@@ -107,11 +110,12 @@ func Defaults() *Config {
 			EABHMACKeyEnv:       "ACME_EAB_HMAC_KEY",
 		},
 		OIDC: OIDCConfig{
-			ClientSecretEnv:         "OIDC_CLIENT_SECRET",
-			Scopes:                  []string{"openid", "email", "profile", "groups"},
-			VerifyUserInfoOnConnect: true,
-			SessionTTL:              DefaultOIDCSessionTTL,
-			Timeout:                 DefaultOIDCTimeout,
+			ClientSecretEnv:          "OIDC_CLIENT_SECRET",
+			Scopes:                   []string{"openid", "email", "profile", "groups"},
+			VerifyUserInfoOnConnect:  true,
+			UserInfoReverifyInterval: DefaultUserInfoReverifyInterval,
+			SessionTTL:               DefaultOIDCSessionTTL,
+			Timeout:                  DefaultOIDCTimeout,
 		},
 	}
 }
@@ -194,6 +198,9 @@ func (c *Config) Validate() error {
 		}
 		if !c.OIDC.VerifyUserInfoOnConnect && c.OIDC.SessionTTL <= 0 {
 			return errors.New("oidc.session_ttl must be > 0 when verify_userinfo_on_connect is false")
+		}
+		if c.OIDC.UserInfoReverifyInterval < 0 {
+			return errors.New("oidc.userinfo_reverify_interval must be >= 0")
 		}
 	}
 	return nil
@@ -327,11 +334,7 @@ func applyKV(cfg *Config, section, key, val string, lineNo int) error {
 	case "server.relay_endpoint":
 		cfg.Server.RelayEndpoint = val
 	case "server.max_sessions":
-		var n int
-		_, err = fmt.Sscanf(val, "%d", &n)
-		if err == nil {
-			cfg.Server.MaxSessions = n
-		}
+		cfg.Server.MaxSessions, err = strconv.Atoi(val)
 	case "server.max_session_age":
 		cfg.Server.MaxSessionAge, err = time.ParseDuration(val)
 	case "server.reconnect_grace":
@@ -374,6 +377,8 @@ func applyKV(cfg *Config, section, key, val string, lineNo int) error {
 		cfg.OIDC.CACertFile = val
 	case "oidc.verify_userinfo_on_connect":
 		cfg.OIDC.VerifyUserInfoOnConnect, err = parseBool(val)
+	case "oidc.userinfo_reverify_interval":
+		cfg.OIDC.UserInfoReverifyInterval, err = time.ParseDuration(val)
 	case "oidc.session_ttl":
 		cfg.OIDC.SessionTTL, err = time.ParseDuration(val)
 	case "oidc.timeout":

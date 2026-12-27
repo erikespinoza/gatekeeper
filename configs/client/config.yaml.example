@@ -5,7 +5,9 @@
 #   Host *.example.org
 #     ProxyCommand gatekeeper-client -host %h -port %p
 
-# Active server pool (tried in round-robin order).
+# Active server pool (tried in randomized round-robin order).
+# Sessions are in-memory per daemon: each server must return its own unique
+# server.relay_endpoint (or sit behind sticky load balancing).
 servers:
   - "relay1.example.org:8022"
   - "relay2.example.org:8022"

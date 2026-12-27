@@ -322,27 +322,32 @@ func runProxy(ctx context.Context, cfg *clientConfig, host string, port int) err
 		},
 	}
 
-	wsConn, err := dialWithFailover(cfg.Servers, cfg.BackupServers, func(srv string) (*websocket.Conn, error) {
+	type connResult struct {
+		ws        *websocket.Conn
+		server    string
+		sessionID string
+	}
+	res, err := dialWithFailover(cfg.Servers, cfg.BackupServers, func(srv string) (connResult, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+srv+"/cookie", nil)
 		if err != nil {
-			return nil, err
+			return connResult{}, err
 		}
 		resp, err := httpClient.Do(req)
 		if err != nil {
-			return nil, err
+			return connResult{}, err
 		}
 		defer resp.Body.Close()
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		if resp.StatusCode != http.StatusOK {
-			return nil, &httpStatusError{Code: resp.StatusCode, Body: strings.TrimSpace(string(body))}
+			return connResult{}, &httpStatusError{Code: resp.StatusCode, Body: strings.TrimSpace(string(body))}
 		}
 		var cr cookieResp
 		if err := json.Unmarshal(body, &cr); err != nil {
-			return nil, fmt.Errorf("parse /cookie response: %w", err)
+			return connResult{}, fmt.Errorf("parse /cookie response: %w", err)
 		}
 		u, err := url.Parse(cr.Endpoint)
 		if err != nil {
-			return nil, fmt.Errorf("parse endpoint %q: %w", cr.Endpoint, err)
+			return connResult{}, fmt.Errorf("parse endpoint %q: %w", cr.Endpoint, err)
 		}
 		if u.Scheme == "https" {
 			u.Scheme = "wss"
@@ -364,22 +369,90 @@ func runProxy(ctx context.Context, cfg *clientConfig, host string, port int) err
 		ws, wsResp, err := dialer.DialContext(ctx, u.String(), hdr)
 		if err != nil {
 			if wsResp != nil {
-				return nil, &httpStatusError{Code: wsResp.StatusCode, Body: err.Error()}
+				return connResult{}, &httpStatusError{Code: wsResp.StatusCode, Body: err.Error()}
 			}
-			return nil, err
+			return connResult{}, err
 		}
-		return ws, nil
+		return connResult{ws: ws, server: srv, sessionID: cr.SessionID}, nil
 	})
 	if err != nil {
 		return err
 	}
-	defer wsConn.Close()
+	defer res.ws.Close()
+
+	watchCtx, cancelWatch := context.WithCancel(ctx)
+	defer cancelWatch()
+	go watchAndRenewClientCert(watchCtx, cfg, rootCAs, res.server, res.sessionID)
 
 	sess, err := relayv4.NewSession(stdioConn{r: os.Stdin, w: os.Stdout}, relayv4.RoleClient)
 	if err != nil {
 		return err
 	}
-	return sess.Run(wsConn)
+	return sess.Run(res.ws)
+}
+
+func watchAndRenewClientCert(ctx context.Context, cfg *clientConfig, rootCAs *x509.CertPool, server, sessionID string) {
+	if server == "" || sessionID == "" {
+		return
+	}
+	certInfo, err := os.Stat(cfg.CertFile)
+	if err != nil {
+		return
+	}
+	keyInfo, err := os.Stat(cfg.KeyFile)
+	if err != nil {
+		return
+	}
+	lastCertMod := certInfo.ModTime()
+	lastKeyMod := keyInfo.ModTime()
+
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			ci, cerr := os.Stat(cfg.CertFile)
+			ki, kerr := os.Stat(cfg.KeyFile)
+			if cerr != nil || kerr != nil {
+				continue
+			}
+			if ci.ModTime().Equal(lastCertMod) && ki.ModTime().Equal(lastKeyMod) {
+				continue
+			}
+			newCert, err := tls.LoadX509KeyPair(cfg.CertFile, cfg.KeyFile)
+			if err != nil {
+				continue
+			}
+			if err := checkClientCertValidity(newCert, time.Now()); err != nil {
+				continue
+			}
+			renewTLS := tlsx.NewClientConfig(rootCAs)
+			renewTLS.Certificates = []tls.Certificate{newCert}
+			client := &http.Client{
+				Timeout: cfg.Timeout,
+				Transport: &http.Transport{
+					TLSClientConfig: renewTLS,
+				},
+			}
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+server+"/cookie", nil)
+			if err != nil {
+				continue
+			}
+			req.Header.Set("X-Gatekeeper-Session", sessionID)
+			resp, err := client.Do(req)
+			if err != nil {
+				continue
+			}
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				lastCertMod = ci.ModTime()
+				lastKeyMod = ki.ModTime()
+			}
+		}
+	}
 }
 
 func expandHome(p, home string) string {

@@ -116,6 +116,31 @@ func (s *SessionStore) Delete(id string) {
 	delete(s.sessions, id)
 }
 
+// UpdateExpiry updates ExpiresAt for an existing, non-expired session and
+// returns the updated copy. Returns false if the session is missing or expired.
+func (s *SessionStore) UpdateExpiry(id string, expiresAt time.Time) (Session, bool) {
+	if id == "" {
+		return Session{}, false
+	}
+	now := s.now().UTC()
+	if !expiresAt.IsZero() && !expiresAt.After(now) {
+		return Session{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.sessions[id]
+	if !ok {
+		return Session{}, false
+	}
+	if !sess.ExpiresAt.IsZero() && !sess.ExpiresAt.After(now) {
+		delete(s.sessions, id)
+		return Session{}, false
+	}
+	sess.ExpiresAt = expiresAt
+	s.sessions[id] = sess
+	return sess, true
+}
+
 // PruneExpired removes all locally expired sessions and returns the count removed.
 func (s *SessionStore) PruneExpired() int {
 	now := s.now().UTC()

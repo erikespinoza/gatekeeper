@@ -14,7 +14,7 @@ If using a hardware security key (e.g., Titan/YubiKey), append `--ssh-agent=gnub
 
 By default, `gatekeeper` allows the official Chrome Web Store Secure Shell extension ID (`iodihamcpbpeioajjeobimgagajmlibd`); override `server.allowed_extension_ids` in `config.yaml` only if you use a different build/fork. Dropped WebSockets can resume via `/v4/reconnect` within `server.reconnect_grace` (default `2m`).
 
-Works with **any standard OIDC provider** (Keymaster, Keycloak, Authentik, Okta, Google, Entra ID, etc.) using `/.well-known/openid-configuration` and JWKS verification (`RS256`, `ES256`, `ES384`). Public clients (no `OIDC_CLIENT_SECRET`) use Authorization Code + PKCE (`S256`); confidential clients (with `OIDC_CLIENT_SECRET`) use HTTP Basic Auth without PKCE for compatibility with IdPs like Keymaster. By default (`verify_userinfo_on_connect: true`), `gatekeeper` validates the OIDC session against `userinfo` once per new `/v4/connect` connection.
+Works with **any standard OIDC provider** (Keymaster, Keycloak, Authentik, Okta, Google, Entra ID, etc.) using `/.well-known/openid-configuration` and JWKS verification (`RS256`, `ES256`, `ES384`). Public clients (no `OIDC_CLIENT_SECRET`) use Authorization Code + PKCE (`S256`); confidential clients (with `OIDC_CLIENT_SECRET`) use HTTP Basic Auth without PKCE for compatibility with IdPs like Keymaster. By default (`verify_userinfo_on_connect: true`), `gatekeeper` validates the OIDC session against `userinfo` on every new `/v4/connect` connection and periodically on live relays (`oidc.userinfo_reverify_interval`, default `15m`).
 
 ## OpenSSH Client Usage (`~/.ssh/config`)
 
@@ -51,7 +51,7 @@ If your environment requires a reverse proxy, reference examples are provided un
   - `:8022` — Dedicated X.509 mTLS listener (`/cookie`) requiring `RequireAndVerifyClientCert`, validity window, `ExtKeyUsageClientAuth`, and `Subject.CN`.
   - `:8080` — Plain-HTTP ACME `HTTP-01` listener (started **only** when ACME `http-01` is enabled; map host `80 -> 8080`).
 - **`gatekeeper-client` (CLI `ProxyCommand`):**
-  - Supports multi-server active/backup failover (randomized round-robin across active servers, trying every active before any backup) with bounded per-attempt timeouts (`5s` default), failing fast on HTTP `401`/`403` and expired client certificates.
+  - Supports multi-server active/backup failover (randomized round-robin across active servers, trying every active before any backup) with bounded per-attempt timeouts (`5s` default), failing fast on HTTP `401`/`403` and expired client certificates. Because sessions are in-memory per daemon, each server must advertise its own unique `server.relay_endpoint` (or use sticky load balancing).
 
 ## Design Goals
 

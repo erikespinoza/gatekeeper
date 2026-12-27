@@ -1,5 +1,7 @@
 # Active/standby gatekeeper-client configuration (~/.gatekeeper/config.yml).
-# Every active server is tried (in round-robin order) before any backup server.
+# Every active server is tried (in randomized round-robin order) before any backup server.
+# Sessions are in-memory per daemon: each server must return its own unique
+# server.relay_endpoint (or sit behind sticky load balancing).
 
 servers:
   - "relay-primary-1.example.org:8022"

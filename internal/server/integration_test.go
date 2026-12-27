@@ -344,3 +344,84 @@ func TestHandleMainCookie_NasshContract(t *testing.T) {
 		t.Fatalf("v1 redirect got status=%d location=%q", recV1.Code, loc)
 	}
 }
+
+func TestHandleMTLSCookie_Renew(t *testing.T) {
+	now := time.Now().UTC()
+	caPool, serverCert, aliceCert := testCerts(t)
+	aliceLeaf, err := x509.ParseCertificate(aliceCert.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Build a second client cert for bob.
+	bobKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	bobTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(99),
+		Subject:      pkix.Name{CommonName: "bob"},
+		NotBefore:    now.Add(-time.Hour),
+		NotAfter:     now.Add(2 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}
+	bobDER, _ := x509.CreateCertificate(rand.Reader, bobTmpl, bobTmpl, &bobKey.PublicKey, bobKey)
+	bobLeaf, _ := x509.ParseCertificate(bobDER)
+
+	_ = caPool
+	_ = serverCert
+
+	cfg := config.Defaults()
+	cfg.Server.RelayEndpoint = "https://relay.example.org"
+	cfg.Server.MaxSessionAge = 16 * time.Hour
+	sessions := auth.NewSessionStore()
+	orig, err := sessions.Create(auth.Session{
+		Identity:   "alice",
+		AuthMethod: "mtls",
+		CreatedAt:  now,
+		ExpiresAt:  now.Add(10 * time.Minute),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{
+		Config:   cfg,
+		Sessions: sessions,
+		now:      func() time.Time { return now },
+	}
+
+	// Matching CN extends expiry in place.
+	reqOK := httptest.NewRequest(http.MethodGet, "/cookie", nil)
+	reqOK.Header.Set("X-Gatekeeper-Session", orig.ID)
+	reqOK.TLS = &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{aliceLeaf}}}
+	recOK := httptest.NewRecorder()
+	s.handleMTLSCookie(recOK, reqOK)
+	if recOK.Code != http.StatusOK {
+		t.Fatalf("renew status = %d, want 200", recOK.Code)
+	}
+	got, err := sessions.Get(orig.ID)
+	if err != nil {
+		t.Fatalf("session missing after renew: %v", err)
+	}
+	if !got.ExpiresAt.Equal(aliceLeaf.NotAfter.UTC()) {
+		t.Fatalf("renewed ExpiresAt = %v, want %v", got.ExpiresAt, aliceLeaf.NotAfter.UTC())
+	}
+
+	// Mismatched CN is rejected.
+	reqBadCN := httptest.NewRequest(http.MethodGet, "/cookie", nil)
+	reqBadCN.Header.Set("X-Gatekeeper-Session", orig.ID)
+	reqBadCN.TLS = &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{bobLeaf}}}
+	recBadCN := httptest.NewRecorder()
+	s.handleMTLSCookie(recBadCN, reqBadCN)
+	if recBadCN.Code != http.StatusUnauthorized {
+		t.Fatalf("mismatched CN renew status = %d, want 401", recBadCN.Code)
+	}
+
+	// Unknown session ID is rejected.
+	reqUnknown := httptest.NewRequest(http.MethodGet, "/cookie", nil)
+	reqUnknown.Header.Set("X-Gatekeeper-Session", "does-not-exist")
+	reqUnknown.TLS = &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{aliceLeaf}}}
+	recUnknown := httptest.NewRecorder()
+	s.handleMTLSCookie(recUnknown, reqUnknown)
+	if recUnknown.Code != http.StatusUnauthorized {
+		t.Fatalf("unknown session renew status = %d, want 401", recUnknown.Code)
+	}
+}

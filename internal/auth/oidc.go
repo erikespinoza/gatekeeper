@@ -420,6 +420,8 @@ func (p *OIDCProvider) verifyIDToken(ctx context.Context, rawJWT, expectedNonce 
 		Iss    string          `json:"iss"`
 		Sub    string          `json:"sub"`
 		Aud    json.RawMessage `json:"aud"`
+		Azp    string          `json:"azp"`
+		Iat    int64           `json:"iat"`
 		Exp    int64           `json:"exp"`
 		Nonce  string          `json:"nonce"`
 		Email  string          `json:"email"`
@@ -431,8 +433,18 @@ func (p *OIDCProvider) verifyIDToken(ctx context.Context, rawJWT, expectedNonce 
 	if claims.Iss != p.disc.Issuer {
 		return nil, fmt.Errorf("%w: issuer mismatch", ErrInvalidIDToken)
 	}
-	if !audContains(claims.Aud, p.cfg.ClientID) {
+	audOK, audCount := audContains(claims.Aud, p.cfg.ClientID)
+	if !audOK {
 		return nil, fmt.Errorf("%w: audience mismatch", ErrInvalidIDToken)
+	}
+	if claims.Azp != "" && claims.Azp != p.cfg.ClientID {
+		return nil, fmt.Errorf("%w: authorized party mismatch", ErrInvalidIDToken)
+	}
+	if audCount > 1 && claims.Azp == "" {
+		return nil, fmt.Errorf("%w: missing azp for multi-audience token", ErrInvalidIDToken)
+	}
+	if claims.Iat > 0 && time.Unix(claims.Iat, 0).UTC().After(now.Add(5*time.Minute)) {
+		return nil, fmt.Errorf("%w: token issued in the future", ErrInvalidIDToken)
 	}
 	exp := time.Unix(claims.Exp, 0).UTC()
 	if !exp.After(now) {
@@ -590,20 +602,21 @@ func verifyJWTSig(alg string, pub crypto.PublicKey, signingInput, sig []byte) er
 	}
 }
 
-func audContains(raw json.RawMessage, clientID string) bool {
+func audContains(raw json.RawMessage, clientID string) (bool, int) {
 	var single string
 	if err := json.Unmarshal(raw, &single); err == nil {
-		return single == clientID
+		return single == clientID, 1
 	}
 	var multi []string
 	if err := json.Unmarshal(raw, &multi); err == nil {
 		for _, a := range multi {
 			if a == clientID {
-				return true
+				return true, len(multi)
 			}
 		}
+		return false, len(multi)
 	}
-	return false
+	return false, 0
 }
 
 func randomURLToken(n int) (string, error) {

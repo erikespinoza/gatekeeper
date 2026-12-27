@@ -147,6 +147,51 @@ func TestOIDCProvider_PKCEAndUserInfo(t *testing.T) {
 		t.Errorf("untrusted sig err = %v, want ErrInvalidIDToken", err)
 	}
 
+	// Mismatched azp rejected.
+	overrideToken = func(nonce string) string {
+		return signES256JWT(t, signingKey, "k1", map[string]any{
+			"iss": srv.URL, "sub": "u1", "aud": "gatekeeper", "azp": "other-client",
+			"exp": time.Now().Add(time.Hour).Unix(), "nonce": nonce,
+		})
+	}
+	if _, _, err := p.HandleCallback(context.Background(), "c", start("/")); !errors.Is(err, ErrInvalidIDToken) {
+		t.Errorf("mismatched azp err = %v, want ErrInvalidIDToken", err)
+	}
+
+	// Multi-audience token without azp rejected.
+	overrideToken = func(nonce string) string {
+		return signES256JWT(t, signingKey, "k1", map[string]any{
+			"iss": srv.URL, "sub": "u1", "aud": []string{"gatekeeper", "other"},
+			"exp": time.Now().Add(time.Hour).Unix(), "nonce": nonce,
+		})
+	}
+	if _, _, err := p.HandleCallback(context.Background(), "c", start("/")); !errors.Is(err, ErrInvalidIDToken) {
+		t.Errorf("multi-aud missing azp err = %v, want ErrInvalidIDToken", err)
+	}
+
+	// Multi-audience token with matching azp accepted.
+	overrideToken = func(nonce string) string {
+		return signES256JWT(t, signingKey, "k1", map[string]any{
+			"iss": srv.URL, "sub": "u1", "aud": []string{"gatekeeper", "other"}, "azp": "gatekeeper",
+			"iat": time.Now().Unix(), "exp": time.Now().Add(time.Hour).Unix(), "nonce": nonce,
+		})
+	}
+	if _, _, err := p.HandleCallback(context.Background(), "c", start("/")); err != nil {
+		t.Errorf("multi-aud matching azp err = %v, want nil", err)
+	}
+
+	// Token with iat > 5m in the future rejected.
+	overrideToken = func(nonce string) string {
+		return signES256JWT(t, signingKey, "k1", map[string]any{
+			"iss": srv.URL, "sub": "u1", "aud": "gatekeeper",
+			"iat": time.Now().Add(10 * time.Minute).Unix(),
+			"exp": time.Now().Add(time.Hour).Unix(), "nonce": nonce,
+		})
+	}
+	if _, _, err := p.HandleCallback(context.Background(), "c", start("/")); !errors.Is(err, ErrInvalidIDToken) {
+		t.Errorf("future iat err = %v, want ErrInvalidIDToken", err)
+	}
+
 	for _, bad := range []string{"", "//evil.com", `/\evil.com`, "/foo\r\nbar", "/ok\x00bad", "https://evil.com"} {
 		if got := SanitizeReturnTo(bad); got != "/" {
 			t.Errorf("SanitizeReturnTo(%q) = %q, want /", bad, got)

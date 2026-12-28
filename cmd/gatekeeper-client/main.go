@@ -325,6 +325,7 @@ func runProxy(ctx context.Context, cfg *clientConfig, host string, port int) err
 	type connResult struct {
 		ws        *websocket.Conn
 		server    string
+		endpoint  string
 		sessionID string
 	}
 	res, err := dialWithFailover(cfg.Servers, cfg.BackupServers, func(srv string) (connResult, error) {
@@ -373,7 +374,7 @@ func runProxy(ctx context.Context, cfg *clientConfig, host string, port int) err
 			}
 			return connResult{}, err
 		}
-		return connResult{ws: ws, server: srv, sessionID: cr.SessionID}, nil
+		return connResult{ws: ws, server: srv, endpoint: cr.Endpoint, sessionID: cr.SessionID}, nil
 	})
 	if err != nil {
 		return err
@@ -384,11 +385,41 @@ func runProxy(ctx context.Context, cfg *clientConfig, host string, port int) err
 	defer cancelWatch()
 	go watchAndRenewClientCert(watchCtx, cfg, rootCAs, res.server, res.sessionID)
 
-	sess, err := relayv4.NewSession(stdioConn{r: os.Stdin, w: os.Stdout}, relayv4.RoleClient)
-	if err != nil {
-		return err
+	reconnect := func(rctx context.Context, sid string, ack uint64) (*websocket.Conn, error) {
+		u, err := url.Parse(res.endpoint)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", relayv4.ErrStopReconnect, err)
+		}
+		if u.Scheme == "https" {
+			u.Scheme = "wss"
+		}
+		u.Path = strings.TrimRight(u.Path, "/") + "/v4/reconnect"
+		q := u.Query()
+		q.Set("sid", sid)
+		q.Set("ack", strconv.FormatUint(ack, 10))
+		u.RawQuery = q.Encode()
+
+		dialer := websocket.Dialer{
+			TLSClientConfig:  tlsCfg,
+			HandshakeTimeout: cfg.Timeout,
+			Subprotocols:     []string{"ssh"},
+		}
+		hdr := http.Header{}
+		hdr.Set("X-Gatekeeper-Session", res.sessionID)
+		hdr.Set("Cookie", auth.SessionCookieName+"="+res.sessionID)
+		ws, wsResp, err := dialer.DialContext(rctx, u.String(), hdr)
+		if err != nil {
+			if wsResp != nil && (wsResp.StatusCode == http.StatusUnauthorized || wsResp.StatusCode == http.StatusForbidden || wsResp.StatusCode == http.StatusNotFound) {
+				return nil, fmt.Errorf("%w: http %d", relayv4.ErrStopReconnect, wsResp.StatusCode)
+			}
+			if isFailFastError(err) {
+				return nil, fmt.Errorf("%w: %v", relayv4.ErrStopReconnect, err)
+			}
+			return nil, err
+		}
+		return ws, nil
 	}
-	return sess.Run(res.ws)
+	return relayv4.RunClientWithReconnect(ctx, stdioConn{r: os.Stdin, w: os.Stdout}, res.ws, reconnect)
 }
 
 func watchAndRenewClientCert(ctx context.Context, cfg *clientConfig, rootCAs *x509.CertPool, server, sessionID string) {

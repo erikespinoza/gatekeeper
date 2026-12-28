@@ -2,9 +2,12 @@
 
 All notable changes to `gatekeeper` are documented in this file.
 
-## [Unreleased]
+## [0.1.1] - 2026-12-28
 
 ### Added
+- `internal/relayv4`, `cmd/gatekeeper-client`: bounded client-side `/v4/reconnect?sid=<sid>&ack=<ack>` retry with 1 MiB replay buffer, exponential backoff (up to 60s), and fail-fast on HTTP `401`/`403`/`404` or expired client certificates.
+- `internal/httpx`, `internal/server`: per-IP token-bucket rate limiter (`30 req/s`, burst `60`, bounded map with idle eviction) on `/auth/login`, `/cookie`, `/v4/connect`, and `/v4/reconnect` returning `429` with `Retry-After: 1`.
+- `internal/server`: structured JSON `"close"` audit event on `/v4/connect` termination recording `duration_ms` and close reason.
 - `.github/dependabot.yml`: weekly Dependabot updates for `gomod`, `docker`, and `github-actions`.
 
 ### Fixed

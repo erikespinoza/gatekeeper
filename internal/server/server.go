@@ -80,19 +80,21 @@ func (s *Server) relayEndpoint(r *http.Request) string {
 func (s *Server) MainHandler() http.Handler {
 	mux := http.NewServeMux()
 	httpx.RegisterObservability(mux, s.Allowlist, s.Ready, s.Metrics)
+	rl := httpx.NewRateLimiter(httpx.DefaultRateLimitPerSec, httpx.DefaultRateLimitBurst)
 
-	mux.HandleFunc("/auth/login", s.handleOIDCLogin)
-	mux.HandleFunc("/auth/callback", s.handleOIDCCallback)
-	mux.HandleFunc("/cookie", s.handleMainCookie)
-	mux.HandleFunc("/v4/connect", s.handleV4Connect)
-	mux.HandleFunc("/v4/reconnect", s.handleV4Reconnect)
+	mux.HandleFunc("/auth/login", rl.Wrap(s.clientIP, s.handleOIDCLogin))
+	mux.HandleFunc("/auth/callback", rl.Wrap(s.clientIP, s.handleOIDCCallback))
+	mux.HandleFunc("/cookie", rl.Wrap(s.clientIP, s.handleMainCookie))
+	mux.HandleFunc("/v4/connect", rl.Wrap(s.clientIP, s.handleV4Connect))
+	mux.HandleFunc("/v4/reconnect", rl.Wrap(s.clientIP, s.handleV4Reconnect))
 	return mux
 }
 
 // MTLSHandler builds the HTTP handler for the dedicated X.509 mTLS listener (:8022).
 func (s *Server) MTLSHandler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/cookie", s.handleMTLSCookie)
+	rl := httpx.NewRateLimiter(httpx.DefaultRateLimitPerSec, httpx.DefaultRateLimitBurst)
+	mux.HandleFunc("/cookie", rl.Wrap(s.clientIP, s.handleMTLSCookie))
 	return mux
 }
 
@@ -536,9 +538,22 @@ func (s *Server) handleV4Connect(w http.ResponseWriter, r *http.Request) {
 	s.startRelayAuthWatcher(relayCtx, cancel, sess, s.clientIP(r))
 	req := r.WithContext(relayCtx)
 
+	start := s.currentTime()
 	allowEmptyOrigin := sess.AuthMethod == "mtls" && strings.TrimSpace(r.Header.Get("X-Gatekeeper-Session")) != ""
-	_ = s.Relay.ServeConnectOwned(w, req, sess.Identity, host, port, func(r *http.Request) bool {
+	err = s.Relay.ServeConnectOwned(w, req, sess.Identity, host, port, func(r *http.Request) bool {
 		return s.isAllowedOrigin(r, allowEmptyOrigin)
+	})
+	detail := fmt.Sprintf("duration_ms=%d", s.currentTime().Sub(start).Milliseconds())
+	if err != nil {
+		detail = fmt.Sprintf("%s error=%s", detail, err.Error())
+	}
+	s.logAudit(audit.Event{
+		Identity:   sess.Identity,
+		AuthMethod: sess.AuthMethod,
+		SourceIP:   s.clientIP(r),
+		Target:     target,
+		Outcome:    "close",
+		Detail:     detail,
 	})
 }
 

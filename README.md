@@ -18,7 +18,7 @@ Works with **any standard OIDC provider** (Keymaster, Keycloak, Authentik, Okta,
 
 ## OpenSSH Client Usage (`~/.ssh/config`)
 
-First run `gatekeeper-client` with no flags to generate `~/.gatekeeper/config.yml` (`0600` inside `0700` `~/.gatekeeper/`), defaulting to Keymaster's `~/.ssl/keymaster.cert` and `~/.ssl/keymaster.key`.
+First run `gatekeeper-client` with no flags to generate `~/.gatekeeper/config.yml` (`0600` inside `0700` `~/.gatekeeper/`), defaulting to Keymaster's `~/.ssl/keymaster.cert` and `~/.ssl/keymaster.key` (and port `:8022` if omitted). Pass `-reconfigure` to recreate an existing config.
 
 Then add to `~/.ssh/config`:
 

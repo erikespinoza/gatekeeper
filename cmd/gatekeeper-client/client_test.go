@@ -3,8 +3,10 @@ package main
 import (
 	"errors"
 	"net/http"
+	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -60,5 +62,35 @@ func TestDialWithFailover_ActiveBeforeBackupAndFailFast(t *testing.T) {
 	})
 	if err == nil || len(visited) != 1 {
 		t.Fatalf("expected fail-fast on expired certificate, visited=%v err=%v", visited, err)
+	}
+}
+
+func TestNormalizeServerAddr(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"relay.example.org", "relay.example.org:8022"},
+		{"relay.example.org:8443", "relay.example.org:8443"},
+		{"127.0.0.1", "127.0.0.1:8022"},
+		{"::1", "[::1]:8022"},
+		{"[::1]:9000", "[::1]:9000"},
+	}
+	for _, tc := range cases {
+		if got := normalizeServerAddr(tc.in); got != tc.want {
+			t.Errorf("normalizeServerAddr(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestRunInteractiveSetup_ExistingConfigRequiresReconfigure(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.yml")
+	if err := os.WriteFile(cfgPath, []byte("servers:\n  - relay.example.org:8022\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := runInteractiveSetup(cfgPath, dir, false)
+	if err == nil || !strings.Contains(err.Error(), "-reconfigure") {
+		t.Fatalf("expected error mentioning -reconfigure, got %v", err)
 	}
 }

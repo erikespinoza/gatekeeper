@@ -2,6 +2,11 @@
 
 All notable changes to `gatekeeper` are documented in this file.
 
+## [Unreleased]
+
+### Changed
+- `cmd/gatekeeper-client`: exit with a `-reconfigure` hint when `~/.gatekeeper/config.yml` already exists during setup (instead of prompting to overwrite), and automatically append `:8022` when a server host is provided without a port.
+
 ## [0.1.1] - 2026-12-28
 
 ### Added

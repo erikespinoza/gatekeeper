@@ -6,6 +6,8 @@ All notable changes to `gatekeeper` are documented in this file.
 
 ### Changed
 - `cmd/gatekeeper-client`: exit with a `-reconfigure` hint when `~/.gatekeeper/config.yml` already exists during setup (instead of prompting to overwrite), and automatically append `:8022` when a server host is provided without a port.
+- `internal/audit`: strip `\r`/`\n` from audit event string fields as defense-in-depth against log injection (CodeQL `go/log-injection`).
+- `internal/authz`: removed unused `inRuleListKey` variable in `ParsePolicy` (CodeQL `go/useless-assignment-to-local`).
 
 ## [0.1.1] - 2026-12-28
 

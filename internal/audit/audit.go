@@ -5,8 +5,15 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strings"
 	"time"
 )
+
+var logNewlineReplacer = strings.NewReplacer("\r", "", "\n", "")
+
+func sanitizeLogField(s string) string {
+	return logNewlineReplacer.Replace(s)
+}
 
 // Event represents a single auditable authentication, authorization, or relay event.
 type Event struct {
@@ -50,15 +57,15 @@ func (l *Logger) Log(ev Event) {
 		ev.Timestamp = time.Now().UTC().Format(time.RFC3339Nano)
 	}
 	attrs := []slog.Attr{
-		slog.String("timestamp", ev.Timestamp),
-		slog.String("identity", ev.Identity),
-		slog.String("auth_method", ev.AuthMethod),
-		slog.String("source_ip", ev.SourceIP),
-		slog.String("target", ev.Target),
-		slog.String("outcome", ev.Outcome),
+		slog.String("timestamp", sanitizeLogField(ev.Timestamp)),
+		slog.String("identity", sanitizeLogField(ev.Identity)),
+		slog.String("auth_method", sanitizeLogField(ev.AuthMethod)),
+		slog.String("source_ip", sanitizeLogField(ev.SourceIP)),
+		slog.String("target", sanitizeLogField(ev.Target)),
+		slog.String("outcome", sanitizeLogField(ev.Outcome)),
 	}
 	if ev.Detail != "" {
-		attrs = append(attrs, slog.String("detail", ev.Detail))
+		attrs = append(attrs, slog.String("detail", sanitizeLogField(ev.Detail)))
 	}
 	l.log.LogAttrs(nil, slog.LevelInfo, "audit", attrs...)
 }

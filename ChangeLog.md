@@ -2,6 +2,13 @@
 
 All notable changes to `gatekeeper` are documented in this file.
 
+## [0.1.3] - 2027-01-01
+
+### Fixed
+- `internal/relayv4`: fixed client `/v4/reconnect` byte-reordering race by serializing `replay.Append`, `SliceFrom`, `curWS` swaps, and WebSocket writes under `wmu` and publishing the reconnected socket only after `ReconnectSuccess` replay completes.
+- `internal/relayv4`: added a `SetPingHandler` in `RunClientWithReconnect` that refreshes the 90s read deadline and sends the pong reply (preventing idle SSH sessions from dropping every 90s).
+- `internal/relayv4`: close the active WebSocket immediately on `stdin` EOF/error and stop retrying immediately on `ErrAckOutOfWindow`.
+
 ## [0.1.2] - 2026-12-30
 
 ### Changed

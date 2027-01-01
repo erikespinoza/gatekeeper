@@ -45,12 +45,14 @@ func RunClientWithReconnect(
 		sid    string
 		rCount uint64
 		wCount uint64
-		wmu    sync.Mutex
+
+		// wmu serializes curWS transitions, replay buffer Append/SliceFrom, and
+		// WebSocket writes so stdin bytes can never be reordered across reconnect.
+		wmu   sync.Mutex
+		curWS *websocket.Conn = ws
 	)
 
-	writeCmd := func(conn *websocket.Conn, cmd Command) error {
-		wmu.Lock()
-		defer wmu.Unlock()
+	writeCmdLocked := func(conn *websocket.Conn, cmd Command) error {
 		_ = conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
 		w, err := conn.NextWriter(websocket.BinaryMessage)
 		if err != nil {
@@ -63,35 +65,28 @@ func RunClientWithReconnect(
 		return w.Close()
 	}
 
-	var curWS struct {
-		sync.Mutex
-		conn *websocket.Conn
-	}
-	curWS.conn = ws
-	setWS := func(c *websocket.Conn) {
-		curWS.Lock()
-		curWS.conn = c
-		curWS.Unlock()
-	}
-	getWS := func() *websocket.Conn {
-		curWS.Lock()
-		c := curWS.conn
-		curWS.Unlock()
-		return c
-	}
-
 	stdinDone := make(chan error, 1)
 	go func() {
 		buf := make([]byte, MaxArrayLen)
 		for {
 			n, err := stdio.Read(buf)
 			if n > 0 {
+				wmu.Lock()
 				replay.Append(buf[:n])
-				if c := getWS(); c != nil {
-					_ = writeCmd(c, Data(buf[:n]))
+				c := curWS
+				if c != nil {
+					_ = writeCmdLocked(c, Data(buf[:n]))
 				}
+				wmu.Unlock()
 			}
 			if err != nil {
+				wmu.Lock()
+				c := curWS
+				curWS = nil
+				wmu.Unlock()
+				if c != nil {
+					_ = c.Close()
+				}
 				stdinDone <- err
 				return
 			}
@@ -101,6 +96,10 @@ func RunClientWithReconnect(
 	pumpWS := func(conn *websocket.Conn) error {
 		conn.SetReadLimit(MaxFrameLen)
 		_ = conn.SetReadDeadline(time.Now().Add(wsIdleTimeout))
+		conn.SetPingHandler(func(appData string) error {
+			_ = conn.SetReadDeadline(time.Now().Add(wsIdleTimeout))
+			return conn.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(wsWriteTimeout))
+		})
 		conn.SetPongHandler(func(string) error {
 			return conn.SetReadDeadline(time.Now().Add(wsIdleTimeout))
 		})
@@ -127,8 +126,10 @@ func RunClientWithReconnect(
 				sid = c.SID()
 				mu.Unlock()
 			case ReconnectSuccess:
+				wmu.Lock()
 				missed, ok := replay.SliceFrom(uint64(c))
 				if !ok {
+					wmu.Unlock()
 					return ErrAckOutOfWindow
 				}
 				for len(missed) > 0 {
@@ -136,11 +137,15 @@ func RunClientWithReconnect(
 					if len(chunk) > MaxArrayLen {
 						chunk = missed[:MaxArrayLen]
 					}
-					if err := writeCmd(conn, Data(chunk)); err != nil {
+					if err := writeCmdLocked(conn, Data(chunk)); err != nil {
+						wmu.Unlock()
 						return err
 					}
 					missed = missed[len(chunk):]
 				}
+				// Publish the reconnected socket only after replay completes.
+				curWS = conn
+				wmu.Unlock()
 			case Data:
 				if _, err := stdio.Write(c); err != nil {
 					return err
@@ -149,7 +154,10 @@ func RunClientWithReconnect(
 				rCount += uint64(len(c))
 				ack := rCount
 				mu.Unlock()
-				if err := writeCmd(conn, Ack(ack)); err != nil {
+				wmu.Lock()
+				err := writeCmdLocked(conn, Ack(ack))
+				wmu.Unlock()
+				if err != nil {
 					return err
 				}
 			case Ack:
@@ -166,11 +174,11 @@ func RunClientWithReconnect(
 	for {
 		select {
 		case err := <-stdinDone:
-			if c := getWS(); c != nil {
-				_ = c.Close()
-			}
 			return err
 		default:
+		}
+		if errors.Is(wsErr, ErrAckOutOfWindow) {
+			return wsErr
 		}
 
 		mu.Lock()
@@ -181,7 +189,9 @@ func RunClientWithReconnect(
 			return wsErr
 		}
 
-		setWS(nil)
+		wmu.Lock()
+		curWS = nil
+		wmu.Unlock()
 		_ = ws.Close()
 
 		deadline := time.Now().Add(defaultClientReconnectWindow)
@@ -212,7 +222,6 @@ func RunClientWithReconnect(
 			return wsErr
 		}
 		ws = reconnected
-		setWS(ws)
 		wsErr = pumpWS(ws)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -69,14 +70,23 @@ func run(cfgPath string) error {
 			return err
 		}
 		if cfg.UsesHTTP01() {
+			http01Ln, err := net.Listen("tcp", cfg.ACME.HTTP01ListenAddr)
+			if err != nil {
+				return fmt.Errorf("listen http-01 %q: %w", cfg.ACME.HTTP01ListenAddr, err)
+			}
 			http01Srv = &http.Server{
 				Addr:              cfg.ACME.HTTP01ListenAddr,
 				Handler:           acmeMgr.HTTP01Handler(),
 				ReadHeaderTimeout: 10 * time.Second,
 			}
+			defer func() {
+				if http01Srv != nil {
+					_ = http01Srv.Close()
+				}
+			}()
 			go func() {
 				logger.Info("starting acme http-01 listener", "addr", cfg.ACME.HTTP01ListenAddr)
-				if err := http01Srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				if err := http01Srv.Serve(http01Ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 					logger.Error("http-01 listener failed", "error", err)
 				}
 			}()

@@ -473,23 +473,27 @@ func watchAndRenewClientCert(ctx context.Context, cfg *clientConfig, rootCAs *x5
 			}
 			renewTLS := tlsx.NewClientConfig(rootCAs)
 			renewTLS.Certificates = []tls.Certificate{newCert}
+			tr := &http.Transport{
+				TLSClientConfig: renewTLS,
+			}
 			client := &http.Client{
-				Timeout: cfg.Timeout,
-				Transport: &http.Transport{
-					TLSClientConfig: renewTLS,
-				},
+				Timeout:   cfg.Timeout,
+				Transport: tr,
 			}
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+server+"/cookie", nil)
 			if err != nil {
+				tr.CloseIdleConnections()
 				continue
 			}
 			req.Header.Set("X-Gatekeeper-Session", sessionID)
 			resp, err := client.Do(req)
 			if err != nil {
+				tr.CloseIdleConnections()
 				continue
 			}
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 			_ = resp.Body.Close()
+			tr.CloseIdleConnections()
 			if resp.StatusCode == http.StatusOK {
 				lastCertMod = ci.ModTime()
 				lastKeyMod = ki.ModTime()

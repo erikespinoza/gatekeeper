@@ -30,21 +30,23 @@ var ErrAckOutOfWindow = errors.New("reconnect ack out of buffer window")
 
 // Session bridges a single corp-relay-v4 WebSocket connection and an SSH stream.
 type Session struct {
-	sid       string
-	owner     string
-	ssh       io.ReadWriteCloser
-	ws        atomic.Pointer[websocket.Conn]
-	role      Role
-	replay    *replayBuffer
-	rCount    uint64
-	wCount    uint64
-	rmu       sync.Mutex
-	wmu       sync.Mutex
-	wsGen     atomic.Uint64
-	closeOnce sync.Once
-	closed    atomic.Bool
-	done      chan struct{}
-	detachCh  chan struct{}
+	sid        string
+	owner      string
+	targetHost string
+	targetPort int
+	ssh        io.ReadWriteCloser
+	ws         atomic.Pointer[websocket.Conn]
+	role       Role
+	replay     *replayBuffer
+	rCount     uint64
+	wCount     uint64
+	rmu        sync.Mutex
+	wmu        sync.Mutex
+	wsGen      atomic.Uint64
+	closeOnce  sync.Once
+	closed     atomic.Bool
+	done       chan struct{}
+	detachCh   chan struct{}
 }
 
 // NewSession creates a Session with a CSPRNG UUIDv4 SID when role is RoleServer.
@@ -72,6 +74,9 @@ func (s *Session) SID() string { return s.sid }
 // Owner returns the identity that created the session.
 func (s *Session) Owner() string { return s.owner }
 
+// Target returns the SSH target host and port for this session.
+func (s *Session) Target() (string, int) { return s.targetHost, s.targetPort }
+
 // Done is closed when the session terminates.
 func (s *Session) Done() <-chan struct{} { return s.done }
 
@@ -79,11 +84,14 @@ func (s *Session) Done() <-chan struct{} { return s.done }
 func (s *Session) Close() error {
 	var err error
 	s.closeOnce.Do(func() {
+		s.wmu.Lock()
 		s.closed.Store(true)
+		ws := s.ws.Swap(nil)
+		s.wmu.Unlock()
 		if s.ssh != nil {
 			err = s.ssh.Close()
 		}
-		if ws := s.ws.Swap(nil); ws != nil {
+		if ws != nil {
 			_ = ws.Close()
 		}
 		close(s.done)
@@ -195,16 +203,18 @@ func (s *Session) RunManaged(ws *websocket.Conn, grace time.Duration) error {
 // emits RECONNECT_SUCCESS(rCount), replays buffered bytes from clientAck, and
 // resumes reading from the new WebSocket.
 func (s *Session) AttachAndReplay(ws *websocket.Conn, clientAck uint64) error {
+	s.wmu.Lock()
 	if s.closed.Load() {
+		s.wmu.Unlock()
 		_ = ws.Close()
 		return errors.New("session closed")
 	}
 	if s.replay == nil {
+		s.wmu.Unlock()
 		_ = ws.Close()
 		return ErrAckOutOfWindow
 	}
 
-	s.wmu.Lock()
 	missed, ok := s.replay.SliceFrom(clientAck)
 	if !ok {
 		s.wmu.Unlock()
@@ -259,12 +269,21 @@ func (s *Session) AttachAndReplay(ws *websocket.Conn, clientAck uint64) error {
 }
 
 func (s *Session) writeCmd(cmd Command) error {
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
 	ws := s.ws.Load()
 	if ws == nil {
 		return errors.New("websocket not attached")
 	}
+	return s.writeCmdLocked(ws, cmd)
+}
+
+func (s *Session) writeCmdForGen(ws *websocket.Conn, gen uint64, cmd Command) error {
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
+	if s.wsGen.Load() != gen {
+		return errors.New("websocket superseded")
+	}
 	return s.writeCmdLocked(ws, cmd)
 }
 
@@ -332,9 +351,9 @@ func (s *Session) runSSH(errc chan<- error) {
 
 func (s *Session) runSSHManaged(errc chan<- error) {
 	if err := s.writeCmd(ConnectSuccess(s.sid)); err != nil {
-		if ws := s.ws.Load(); ws != nil {
-			s.detachWS(ws, s.wsGen.Load())
-		}
+		// Client never received SID, so reconnect is impossible; terminate immediately.
+		errc <- err
+		return
 	}
 	buf := make([]byte, MaxArrayLen)
 	for {
@@ -385,7 +404,7 @@ func (s *Session) runWS(ws *websocket.Conn, gen uint64, errc chan<- error) {
 			errc <- fmt.Errorf("%w: frame exceeds %d bytes", ErrBadLen, MaxFrameLen)
 			return
 		}
-		if err := s.handleCommand(payload); err != nil {
+		if err := s.handleCommand(ws, gen, payload); err != nil {
 			errc <- err
 			return
 		}
@@ -412,7 +431,7 @@ func (s *Session) runWSManaged(ws *websocket.Conn, gen uint64) {
 			s.detachWS(ws, gen)
 			return
 		}
-		if err := s.handleCommand(payload); err != nil {
+		if err := s.handleCommand(ws, gen, payload); err != nil {
 			s.detachWS(ws, gen)
 			return
 		}
@@ -422,7 +441,7 @@ func (s *Session) runWSManaged(ws *websocket.Conn, gen uint64) {
 	}
 }
 
-func (s *Session) handleCommand(raw []byte) error {
+func (s *Session) handleCommand(ws *websocket.Conn, gen uint64, raw []byte) error {
 	cmd, err := Unmarshal(raw)
 	if err != nil {
 		return err
@@ -441,18 +460,23 @@ func (s *Session) handleCommand(raw []byte) error {
 		return nil
 	case Data:
 		s.rmu.Lock()
-		s.rCount += uint64(len(c))
+		n, err := s.ssh.Write(c)
+		s.rCount += uint64(n)
 		ack := s.rCount
 		s.rmu.Unlock()
-		if _, err := s.ssh.Write(c); err != nil {
+		if err != nil {
 			return err
 		}
-		return s.writeCmd(Ack(ack))
+		return s.writeCmdForGen(ws, gen, Ack(ack))
 	case Ack:
+		s.rmu.Lock()
 		if c.Ack() < s.wCount {
-			return fmt.Errorf("reverse ack %d -> %d", s.wCount, c.Ack())
+			prev := s.wCount
+			s.rmu.Unlock()
+			return fmt.Errorf("reverse ack %d -> %d", prev, c.Ack())
 		}
 		s.wCount = c.Ack()
+		s.rmu.Unlock()
 		return nil
 	default:
 		return errors.New("unsupported relay command")

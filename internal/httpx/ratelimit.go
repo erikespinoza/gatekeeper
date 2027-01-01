@@ -67,7 +67,20 @@ func (rl *RateLimiter) Allow(key string) bool {
 				}
 			}
 			if len(rl.buckets) >= maxTrackedClients {
-				return false
+				// Evict the oldest bucket instead of blocking all new IPs globally.
+				var oldestKey string
+				var oldestTime time.Time
+				first := true
+				for k, existing := range rl.buckets {
+					if first || existing.lastSeen.Before(oldestTime) {
+						first = false
+						oldestKey = k
+						oldestTime = existing.lastSeen
+					}
+				}
+				if !first {
+					delete(rl.buckets, oldestKey)
+				}
 			}
 		}
 		rl.buckets[key] = &tokenBucket{
@@ -99,9 +112,11 @@ func (rl *RateLimiter) Wrap(clientIP func(*http.Request) string, next http.Handl
 		return next
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		ip := r.RemoteAddr
+		var ip string
 		if clientIP != nil {
 			ip = clientIP(r)
+		} else {
+			_, ip = remoteAddrIP(r.RemoteAddr)
 		}
 		if !rl.Allow(ip) {
 			w.Header().Set("Retry-After", "1")

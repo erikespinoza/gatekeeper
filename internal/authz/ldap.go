@@ -146,6 +146,10 @@ func (r *LiveLDAPResolver) dialAndBind(ctx context.Context) (*ldap.Conn, error) 
 	return conn, nil
 }
 
+func (r *LiveLDAPResolver) searchTimeLimit() int {
+	return max(1, int(r.cfg.Timeout.Seconds()))
+}
+
 // UserGroups returns unprefixed CNs of regular LDAP groups containing username.
 // Supports posixGroup (memberUid), groupOfNames (member), and
 // groupOfUniqueNames (uniqueMember).
@@ -179,7 +183,7 @@ func (r *LiveLDAPResolver) UserGroups(ctx context.Context, username string) ([]s
 	filter := "(|" + strings.Join(parts, "") + ")"
 	req := ldap.NewSearchRequest(
 		r.cfg.GroupBaseDN,
-		ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 0, int(r.cfg.Timeout.Seconds()), false,
+		ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 0, r.searchTimeLimit(), false,
 		filter,
 		[]string{"cn"},
 		nil,
@@ -209,7 +213,7 @@ func (r *LiveLDAPResolver) findUserDN(conn *ldap.Conn, escapedUser string) (stri
 	filter := fmt.Sprintf("(&(|(objectClass=person)(objectClass=posixAccount)(objectClass=user))(|(uid=%s)(sAMAccountName=%s)(cn=%s)))", escapedUser, escapedUser, escapedUser)
 	req := ldap.NewSearchRequest(
 		r.cfg.BaseDN,
-		ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 2, int(r.cfg.Timeout.Seconds()), false,
+		ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 2, r.searchTimeLimit(), false,
 		filter,
 		[]string{"dn"},
 		nil,
@@ -291,7 +295,7 @@ func (r *LiveLDAPResolver) searchNetgroup(
 	filter := fmt.Sprintf("(&(objectClass=nisNetgroup)(cn=%s))", ldap.EscapeFilter(name))
 	req := ldap.NewSearchRequest(
 		baseDN,
-		ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 0, int(r.cfg.Timeout.Seconds()), false,
+		ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 0, r.searchTimeLimit(), false,
 		filter,
 		[]string{"nisNetgroupTriple", "memberNisNetgroup"},
 		nil,
@@ -346,11 +350,8 @@ func parseNetgroupTriple(raw string) (netgroupTriple, bool) {
 }
 
 func matchTripleField(field, value string) bool {
-	if field == "-" {
+	if field == "-" || field == "" {
 		return false
-	}
-	if field == "" {
-		return true
 	}
 	return field == value
 }

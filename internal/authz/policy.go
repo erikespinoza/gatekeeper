@@ -73,7 +73,10 @@ func ParsePolicy(data []byte) (*Policy, error) {
 
 	section := ""
 	subKey := ""
+	userIndent := 0
 	var curRule *Rule
+	ruleIndent := 0
+	ruleListKey := ""
 	allowedPortsSeen := false
 
 	lines := strings.Split(string(data), "\n")
@@ -88,7 +91,10 @@ func ParsePolicy(data []byte) (*Policy, error) {
 
 		if indent == 0 {
 			subKey = ""
+			userIndent = 0
 			curRule = nil
+			ruleIndent = 0
+			ruleListKey = ""
 			key, val, ok := splitKV(trimmed)
 			if !ok {
 				return nil, fmt.Errorf("line %d: expected key: value", lineNo)
@@ -134,7 +140,10 @@ func ParsePolicy(data []byte) (*Policy, error) {
 			p.AllowedPorts = append(p.AllowedPorts, port)
 
 		case "users":
-			if indent == 2 {
+			if userIndent == 0 {
+				userIndent = indent
+			}
+			if indent == userIndent {
 				key, _, ok := splitKV(trimmed)
 				if !ok {
 					return nil, fmt.Errorf("line %d: expected username key", lineNo)
@@ -228,8 +237,17 @@ func ParsePolicy(data []byte) (*Policy, error) {
 
 		case "rules":
 			if strings.HasPrefix(trimmed, "- ") {
+				if curRule != nil && ruleListKey != "" && indent > ruleIndent {
+					item := strings.TrimSpace(trimmed[2:])
+					if err := applyRuleKV(curRule, ruleListKey, item, lineNo); err != nil {
+						return nil, err
+					}
+					continue
+				}
 				p.Rules = append(p.Rules, Rule{})
 				curRule = &p.Rules[len(p.Rules)-1]
+				ruleIndent = indent
+				ruleListKey = ""
 				rest := strings.TrimSpace(trimmed[2:])
 				if rest == "" {
 					continue
@@ -237,6 +255,16 @@ func ParsePolicy(data []byte) (*Policy, error) {
 				key, val, ok := splitKV(rest)
 				if !ok {
 					return nil, fmt.Errorf("line %d: expected key: value in rule", lineNo)
+				}
+				if val == "" {
+					if key == "action" || key == "deny" {
+						return nil, fmt.Errorf("line %d: %q is forbidden in rules; RBAC is allow-only, default-deny", lineNo, key)
+					}
+					if key != "subjects" && key != "targets" && key != "ports" {
+						return nil, fmt.Errorf("line %d: unknown rule key %q", lineNo, key)
+					}
+					ruleListKey = key
+					continue
 				}
 				if err := applyRuleKV(curRule, key, val, lineNo); err != nil {
 					return nil, err
@@ -251,11 +279,16 @@ func ParsePolicy(data []byte) (*Policy, error) {
 				return nil, fmt.Errorf("line %d: expected key: value in rule", lineNo)
 			}
 			if val != "" {
+				ruleListKey = ""
 				if err := applyRuleKV(curRule, key, val, lineNo); err != nil {
 					return nil, err
 				}
 			} else if key == "action" || key == "deny" {
 				return nil, fmt.Errorf("line %d: %q is forbidden in rules; RBAC is allow-only, default-deny", lineNo, key)
+			} else if key == "subjects" || key == "targets" || key == "ports" {
+				ruleListKey = key
+			} else {
+				return nil, fmt.Errorf("line %d: unknown rule key %q", lineNo, key)
 			}
 
 		default:

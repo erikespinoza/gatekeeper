@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -260,6 +261,7 @@ func TestIsAllowedOrigin(t *testing.T) {
 		want       bool
 	}{
 		{"exact relay origin", "https://relay.example.org", false, true},
+		{"explicit default https port", "https://relay.example.org:443", false, true},
 		{"subdomain suffix spoof", "https://relay.example.org.attacker.net", false, false},
 		{"query spoof", "https://attacker.net/?relay.example.org", false, false},
 		{"scheme downgrade", "http://relay.example.org", false, false},
@@ -423,5 +425,147 @@ func TestHandleMTLSCookie_Renew(t *testing.T) {
 	s.handleMTLSCookie(recUnknown, reqUnknown)
 	if recUnknown.Code != http.StatusUnauthorized {
 		t.Fatalf("unknown session renew status = %d, want 401", recUnknown.Code)
+	}
+}
+
+func TestOIDC_GroupRemovalAndCookieRevocation(t *testing.T) {
+	// Mock IdP whose userinfo response can switch groups or return 401.
+	groups := []string{"ops"}
+	uiStatus := http.StatusOK
+	var idp *httptest.Server
+	idp = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/.well-known/openid-configuration":
+			_ = json.NewEncoder(w).Encode(auth.DiscoveryDoc{
+				Issuer:                idp.URL,
+				AuthorizationEndpoint: idp.URL + "/auth",
+				TokenEndpoint:         idp.URL + "/token",
+				UserInfoEndpoint:      idp.URL + "/userinfo",
+				JWKSURI:               idp.URL + "/jwks",
+			})
+		case "/jwks":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"keys":[{"kty":"EC","kid":"k1","use":"sig","crv":"P-256","x":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","y":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}]}`))
+		case "/userinfo":
+			if uiStatus != http.StatusOK {
+				w.WriteHeader(uiStatus)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"sub":    "alice",
+				"groups": groups,
+			})
+		}
+	}))
+	defer idp.Close()
+
+	oidcProv, err := auth.NewOIDCProvider(context.Background(), auth.OIDCConfig{
+		IssuerURL:  idp.URL,
+		ClientID:   "gatekeeper",
+		HTTPClient: idp.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Defaults()
+	cfg.Server.RelayEndpoint = "https://relay.example.org"
+	cfg.Server.AllowedExtensionIDs = []string{"goodext"}
+	cfg.OIDC.VerifyUserInfoOnConnect = true
+	sessions := auth.NewSessionStore()
+	sess, err := sessions.Create(auth.Session{
+		Identity:    "alice",
+		AuthMethod:  "oidc",
+		Groups:      []string{"ops"},
+		AccessToken: "tok",
+		ExpiresAt:   time.Now().Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Start a fake SSH target and active relay session owned by alice.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_, _ = io.Copy(c, c)
+	}()
+
+	echoHost, echoPortStr, _ := net.SplitHostPort(ln.Addr().String())
+	echoPort, _ := strconv.Atoi(echoPortStr)
+	pol, err := authz.ParsePolicy([]byte(`
+allowed_ports: [` + echoPortStr + `]
+rules:
+  - subjects: ["@oidc-ops"]
+    targets: ["` + echoHost + `"]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	az, err := authz.NewAuthorizer(pol, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	relayMgr := relayv4.NewManager(10, time.Minute, 2*time.Second)
+	relayMgr.ReconnectGrace = 2 * time.Second
+	s := &Server{
+		Config:     cfg,
+		Sessions:   sessions,
+		OIDC:       oidcProv,
+		Authorizer: az,
+		Relay:      relayMgr,
+	}
+
+	connectSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v4/connect" {
+			_ = relayMgr.ServeConnectOwned(w, r, "alice", echoHost, echoPort, func(*http.Request) bool { return true })
+			return
+		}
+		s.handleV4Reconnect(w, r)
+	}))
+	defer connectSrv.Close()
+
+	ws1, _, err := websocket.DefaultDialer.Dial("ws"+connectSrv.URL[len("http"):]+"/v4/connect", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws1.Close()
+	_, raw, err := ws1.ReadMessage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd, err := relayv4.Unmarshal(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid := cmd.(relayv4.ConnectSuccess).SID()
+
+	// Remove alice's ops group at the IdP; reconnect must return 403.
+	groups = nil
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/v4/reconnect?sid="+sid+"&ack=0", nil)
+	req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: sess.ID})
+	s.handleV4Reconnect(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("reconnect after group removal status = %d, want 403", rec.Code)
+	}
+
+	// Revoke token at the IdP; /cookie?ext=... must bounce cleanly to /auth/login.
+	uiStatus = http.StatusUnauthorized
+	cookieRec := httptest.NewRecorder()
+	cookieReq := httptest.NewRequest(http.MethodGet, "/cookie?ext=goodext&path=html/nassh_google_relay.html", nil)
+	cookieReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: sess.ID})
+	s.handleMainCookie(cookieRec, cookieReq)
+	if cookieRec.Code != http.StatusFound || !bytes.HasPrefix([]byte(cookieRec.Header().Get("Location")), []byte("/auth/login?next=")) {
+		t.Fatalf("revoked /cookie got status=%d location=%q", cookieRec.Code, cookieRec.Header().Get("Location"))
 	}
 }

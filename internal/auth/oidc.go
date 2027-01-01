@@ -34,10 +34,11 @@ const (
 var (
 	DefaultOIDCScopes = []string{"openid", "email", "profile", "groups"}
 
-	ErrInvalidState     = errors.New("invalid or expired OIDC state")
-	ErrInvalidIDToken   = errors.New("invalid OIDC ID token")
-	ErrUnknownKey       = errors.New("signing key not found in JWKS")
-	ErrUserInfoRejected = errors.New("OIDC userinfo validation failed")
+	ErrInvalidState      = errors.New("invalid or expired OIDC state")
+	ErrInvalidIDToken    = errors.New("invalid OIDC ID token")
+	ErrUnknownKey        = errors.New("signing key not found in JWKS")
+	ErrUserInfoRejected  = errors.New("OIDC userinfo validation failed")
+	ErrUserInfoTransient = errors.New("OIDC userinfo temporarily unavailable")
 )
 
 // OIDCConfig configures an OIDCProvider compatible with any standard OIDC IdP.
@@ -178,6 +179,19 @@ func NewOIDCProvider(ctx context.Context, cfg OIDCConfig) (*OIDCProvider, error)
 	}
 	if strings.TrimRight(disc.Issuer, "/") != strings.TrimRight(cfg.IssuerURL, "/") {
 		return nil, fmt.Errorf("OIDC discovery issuer %q does not match configured issuer_url %q", disc.Issuer, cfg.IssuerURL)
+	}
+	for name, endpoint := range map[string]string{
+		"authorization_endpoint": disc.AuthorizationEndpoint,
+		"token_endpoint":         disc.TokenEndpoint,
+		"jwks_uri":               disc.JWKSURI,
+		"userinfo_endpoint":      disc.UserInfoEndpoint,
+	} {
+		if endpoint == "" && name == "userinfo_endpoint" {
+			continue
+		}
+		if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(endpoint)), "https://") {
+			return nil, fmt.Errorf("OIDC discovery %s %q must use https://", name, endpoint)
+		}
 	}
 	p := &OIDCProvider{
 		cfg:        cfg,
@@ -361,9 +375,12 @@ func (p *OIDCProvider) VerifyUserInfo(ctx context.Context, accessToken string) (
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	resp, err := p.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrUserInfoRejected, err)
+		return nil, fmt.Errorf("%w: %v", ErrUserInfoTransient, err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+		return nil, fmt.Errorf("%w: status %d", ErrUserInfoTransient, resp.StatusCode)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("%w: status %d", ErrUserInfoRejected, resp.StatusCode)
 	}

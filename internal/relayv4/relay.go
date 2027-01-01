@@ -59,6 +59,18 @@ func (m *Manager) ActiveCount() int {
 	return len(m.sessions)
 }
 
+// SessionTarget returns the SSH target host and port for an active session ID.
+func (m *Manager) SessionTarget(sid string) (string, int, bool) {
+	m.mu.Lock()
+	sess, ok := m.sessions[sid]
+	m.mu.Unlock()
+	if !ok || sess.closed.Load() {
+		return "", 0, false
+	}
+	host, port := sess.Target()
+	return host, port, true
+}
+
 // ServeConnect upgrades an authorized HTTP request to a corp-relay-v4
 // WebSocket, dials target host:port with a bounded timeout, and pumps data.
 func (m *Manager) ServeConnect(w http.ResponseWriter, r *http.Request, host string, port int, checkOrigin func(*http.Request) bool) error {
@@ -113,10 +125,13 @@ func (m *Manager) ServeConnectOwned(w http.ResponseWriter, r *http.Request, owne
 		return err
 	}
 	sess.owner = owner
+	sess.targetHost = host
+	sess.targetPort = port
 
 	m.mu.Lock()
 	if m.MaxSessions > 0 && len(m.sessions) >= m.MaxSessions {
 		m.mu.Unlock()
+		_ = wsConn.Close()
 		_ = sess.Close()
 		return ErrMaxSessions
 	}

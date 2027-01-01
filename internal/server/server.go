@@ -7,7 +7,9 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -27,18 +29,19 @@ import (
 // Server serves both the main HTTPS listener (:8443) and dedicated mTLS
 // listener (:8022) in-process.
 type Server struct {
-	Config            *config.Config
-	Sessions          *auth.SessionStore
-	OIDC              *auth.OIDCProvider
-	Authorizer        *authz.Authorizer
-	Relay             *relayv4.Manager
-	Audit             *audit.Logger
-	Metrics           *httpx.Metrics
-	Proxy             *httpx.ProxyConfig
-	Allowlist         []netip.Prefix
-	Ready             func() bool
-	now               func() time.Time
-	mtlsCheckInterval time.Duration
+	Config             *config.Config
+	Sessions           *auth.SessionStore
+	OIDC               *auth.OIDCProvider
+	Authorizer         *authz.Authorizer
+	Relay              *relayv4.Manager
+	Audit              *audit.Logger
+	Metrics            *httpx.Metrics
+	Proxy              *httpx.ProxyConfig
+	Allowlist          []netip.Prefix
+	Ready              func() bool
+	now                func() time.Time
+	mtlsCheckInterval  time.Duration
+	reverifyRetryDelay time.Duration
 }
 
 type cookieResponse struct {
@@ -58,7 +61,24 @@ func (s *Server) clientIP(r *http.Request) string {
 	if s.Proxy != nil {
 		return s.Proxy.ClientIP(r)
 	}
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
+	}
 	return r.RemoteAddr
+}
+
+func (s *Server) oidcIdleTTL() time.Duration {
+	if s.Config != nil && s.Config.Server.MaxSessionAge > 0 {
+		return s.Config.Server.MaxSessionAge
+	}
+	return auth.DefaultMTLSMaxTTL
+}
+
+func (s *Server) slideOIDCSession(sess auth.Session) {
+	if sess.AuthMethod != "oidc" || s.Config == nil || !s.Config.OIDC.VerifyUserInfoOnConnect || s.Sessions == nil {
+		return
+	}
+	s.Sessions.UpdateExpiry(sess.ID, s.currentTime().UTC().Add(s.oidcIdleTTL()))
 }
 
 func (s *Server) relayEndpoint(r *http.Request) string {
@@ -109,7 +129,10 @@ func (s *Server) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	returnTo := auth.SanitizeReturnTo(r.URL.Query().Get("next"))
-	redirectURI := s.Config.OIDC.RedirectURI
+	var redirectURI string
+	if s.Config != nil {
+		redirectURI = s.Config.OIDC.RedirectURI
+	}
 	if redirectURI == "" {
 		redirectURI = s.relayEndpoint(r) + "/auth/callback"
 	}
@@ -195,8 +218,9 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		CreatedAt:  now,
 	}
 	if s.Config != nil && s.Config.OIDC.VerifyUserInfoOnConnect {
-		// Validate against userinfo on every new /v4/connect; ignore oidc.session_ttl.
+		// Validate against userinfo on connect/reconnect; slide idle TTL on activity.
 		sess.AccessToken = id.AccessToken
+		sess.ExpiresAt = now.Add(s.oidcIdleTTL())
 	} else {
 		ttl := auth.DefaultOIDCSessionTTL
 		if s.Config != nil && s.Config.OIDC.SessionTTL > 0 {
@@ -345,6 +369,38 @@ func (s *Server) handleMainCookie(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "authentication required", http.StatusUnauthorized)
 		return
 	}
+	if sess.AuthMethod == "oidc" && s.Config != nil && s.Config.OIDC.VerifyUserInfoOnConnect && s.OIDC != nil {
+		refreshed, err := s.OIDC.VerifyUserInfo(r.Context(), sess.AccessToken)
+		if err != nil {
+			if errors.Is(err, auth.ErrUserInfoTransient) {
+				http.Error(w, "identity provider temporarily unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			s.Sessions.Delete(sess.ID)
+			if s.Metrics != nil {
+				s.Metrics.ActiveSessions.Store(int64(s.Sessions.Count()))
+			}
+			if ext != "" {
+				http.Redirect(w, r, "/auth/login?next="+url.QueryEscape(r.URL.RequestURI()), http.StatusFound)
+				return
+			}
+			http.Error(w, "session revoked or expired", http.StatusUnauthorized)
+			return
+		}
+		if refreshed != nil && refreshed.Subject != "" && refreshed.Subject != sess.Identity {
+			s.Sessions.Delete(sess.ID)
+			if s.Metrics != nil {
+				s.Metrics.ActiveSessions.Store(int64(s.Sessions.Count()))
+			}
+			if ext != "" {
+				http.Redirect(w, r, "/auth/login?next="+url.QueryEscape(r.URL.RequestURI()), http.StatusFound)
+				return
+			}
+			http.Error(w, "session subject mismatch", http.StatusUnauthorized)
+			return
+		}
+		s.slideOIDCSession(sess)
+	}
 	if ext != "" {
 		s.handleNasshCookieResponse(w, r, ext, sess)
 		return
@@ -445,6 +501,17 @@ func (s *Server) handleV4Connect(w http.ResponseWriter, r *http.Request) {
 		}
 		refreshed, err := s.OIDC.VerifyUserInfo(r.Context(), sess.AccessToken)
 		if err != nil {
+			if errors.Is(err, auth.ErrUserInfoTransient) {
+				s.logAudit(audit.Event{
+					Identity:   sess.Identity,
+					AuthMethod: sess.AuthMethod,
+					SourceIP:   s.clientIP(r),
+					Outcome:    "failure",
+					Detail:     "userinfo transient error: " + err.Error(),
+				})
+				http.Error(w, "identity provider temporarily unavailable", http.StatusServiceUnavailable)
+				return
+			}
 			s.Sessions.Delete(sess.ID)
 			if s.Metrics != nil {
 				s.Metrics.ActiveSessions.Store(int64(s.Sessions.Count()))
@@ -474,6 +541,7 @@ func (s *Server) handleV4Connect(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "session subject mismatch", http.StatusUnauthorized)
 			return
 		}
+		s.slideOIDCSession(sess)
 		// Always replace groups with what userinfo returned so removed groups
 		// never linger from the login-time ID token.
 		if refreshed != nil {
@@ -535,7 +603,7 @@ func (s *Server) handleV4Connect(w http.ResponseWriter, r *http.Request) {
 
 	relayCtx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	s.startRelayAuthWatcher(relayCtx, cancel, sess, s.clientIP(r))
+	s.startRelayAuthWatcher(relayCtx, cancel, sess, s.clientIP(r), host, port)
 	req := r.WithContext(relayCtx)
 
 	start := s.currentTime()
@@ -544,20 +612,24 @@ func (s *Server) handleV4Connect(w http.ResponseWriter, r *http.Request) {
 		return s.isAllowedOrigin(r, allowEmptyOrigin)
 	})
 	detail := fmt.Sprintf("duration_ms=%d", s.currentTime().Sub(start).Milliseconds())
+	outcome := "close"
 	if err != nil {
 		detail = fmt.Sprintf("%s error=%s", detail, err.Error())
+		if errors.Is(err, relayv4.ErrMaxSessions) || strings.HasPrefix(err.Error(), "websocket upgrade:") || strings.HasPrefix(err.Error(), "dial ") {
+			outcome = "connect_error"
+		}
 	}
 	s.logAudit(audit.Event{
 		Identity:   sess.Identity,
 		AuthMethod: sess.AuthMethod,
 		SourceIP:   s.clientIP(r),
 		Target:     target,
-		Outcome:    "close",
+		Outcome:    outcome,
 		Detail:     detail,
 	})
 }
 
-func (s *Server) startRelayAuthWatcher(ctx context.Context, cancel context.CancelFunc, sess auth.Session, sourceIP string) {
+func (s *Server) startRelayAuthWatcher(ctx context.Context, cancel context.CancelFunc, sess auth.Session, sourceIP, targetHost string, targetPort int) {
 	switch sess.AuthMethod {
 	case "mtls":
 		interval := s.mtlsCheckInterval
@@ -573,6 +645,9 @@ func (s *Server) startRelayAuthWatcher(ctx context.Context, cancel context.Cance
 					return
 				case <-ticker.C:
 					if _, err := s.Sessions.Get(sess.ID); err != nil {
+						if s.Metrics != nil {
+							s.Metrics.ActiveSessions.Store(int64(s.Sessions.Count()))
+						}
 						s.logAudit(audit.Event{
 							Identity:   sess.Identity,
 							AuthMethod: sess.AuthMethod,
@@ -638,6 +713,10 @@ func (s *Server) startRelayAuthWatcher(ctx context.Context, cancel context.Cance
 			enforceExpiry()
 			return
 		}
+		retryDelay := s.reverifyRetryDelay
+		if retryDelay <= 0 {
+			retryDelay = 15 * time.Second
+		}
 		go func() {
 			ticker := time.NewTicker(interval)
 			defer ticker.Stop()
@@ -647,6 +726,27 @@ func (s *Server) startRelayAuthWatcher(ctx context.Context, cancel context.Cance
 					return
 				case <-ticker.C:
 					refreshed, err := s.OIDC.VerifyUserInfo(ctx, sess.AccessToken)
+					if errors.Is(err, auth.ErrUserInfoTransient) {
+						timer := time.NewTimer(retryDelay)
+						select {
+						case <-ctx.Done():
+							timer.Stop()
+							return
+						case <-timer.C:
+						}
+						refreshed, err = s.OIDC.VerifyUserInfo(ctx, sess.AccessToken)
+						if errors.Is(err, auth.ErrUserInfoTransient) {
+							s.logAudit(audit.Event{
+								Identity:   sess.Identity,
+								AuthMethod: sess.AuthMethod,
+								SourceIP:   sourceIP,
+								Outcome:    "session_revoked",
+								Detail:     "userinfo transient error after retry: " + err.Error(),
+							})
+							cancel()
+							return
+						}
+					}
 					if err != nil || (refreshed != nil && refreshed.Subject != "" && refreshed.Subject != sess.Identity) {
 						s.Sessions.Delete(sess.ID)
 						if s.Metrics != nil {
@@ -665,6 +765,35 @@ func (s *Server) startRelayAuthWatcher(ctx context.Context, cancel context.Cance
 						})
 						cancel()
 						return
+					}
+					s.slideOIDCSession(sess)
+					if s.Authorizer != nil {
+						var groups []string
+						if refreshed != nil {
+							groups = refreshed.Groups
+						}
+						dec, aerr := s.Authorizer.Authorize(ctx, authz.Request{
+							Identity:        sess.Identity,
+							OIDCGroupClaims: groups,
+							TargetHost:      targetHost,
+							TargetPort:      targetPort,
+						})
+						if aerr != nil || !dec.Allowed {
+							detail := "authorization revoked after userinfo refresh"
+							if aerr != nil {
+								detail = detail + ": " + aerr.Error()
+							}
+							s.logAudit(audit.Event{
+								Identity:   sess.Identity,
+								AuthMethod: sess.AuthMethod,
+								SourceIP:   sourceIP,
+								Target:     fmt.Sprintf("%s:%d", targetHost, targetPort),
+								Outcome:    "session_revoked",
+								Detail:     detail,
+							})
+							cancel()
+							return
+						}
 					}
 				}
 			}
@@ -688,33 +817,6 @@ func (s *Server) handleV4Reconnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if sess.AuthMethod == "oidc" && s.Config != nil && s.Config.OIDC.VerifyUserInfoOnConnect {
-		if s.OIDC == nil {
-			http.Error(w, "oidc verifier unavailable", http.StatusUnauthorized)
-			return
-		}
-		refreshed, err := s.OIDC.VerifyUserInfo(r.Context(), sess.AccessToken)
-		if err != nil || (refreshed != nil && refreshed.Subject != "" && refreshed.Subject != sess.Identity) {
-			s.Sessions.Delete(sess.ID)
-			if s.Metrics != nil {
-				s.Metrics.ActiveSessions.Store(int64(s.Sessions.Count()))
-			}
-			detail := "userinfo subject mismatch"
-			if err != nil {
-				detail = "userinfo rejected: " + err.Error()
-			}
-			s.logAudit(audit.Event{
-				Identity:   sess.Identity,
-				AuthMethod: sess.AuthMethod,
-				SourceIP:   s.clientIP(r),
-				Outcome:    "reconnect_deny",
-				Detail:     detail,
-			})
-			http.Error(w, "session revoked or expired", http.StatusUnauthorized)
-			return
-		}
-	}
-
 	sid := strings.TrimSpace(r.URL.Query().Get("sid"))
 	ackStr := strings.TrimSpace(r.URL.Query().Get("ack"))
 	var ack uint64
@@ -723,6 +825,89 @@ func (s *Server) handleV4Reconnect(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			http.Error(w, "invalid ack", http.StatusBadRequest)
 			return
+		}
+	}
+
+	if sess.AuthMethod == "oidc" && s.Config != nil && s.Config.OIDC.VerifyUserInfoOnConnect {
+		if s.OIDC == nil {
+			http.Error(w, "oidc verifier unavailable", http.StatusUnauthorized)
+			return
+		}
+		refreshed, err := s.OIDC.VerifyUserInfo(r.Context(), sess.AccessToken)
+		if err != nil {
+			if errors.Is(err, auth.ErrUserInfoTransient) {
+				s.logAudit(audit.Event{
+					Identity:   sess.Identity,
+					AuthMethod: sess.AuthMethod,
+					SourceIP:   s.clientIP(r),
+					Target:     sid,
+					Outcome:    "reconnect_deny",
+					Detail:     "userinfo transient error: " + err.Error(),
+				})
+				http.Error(w, "identity provider temporarily unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			s.Sessions.Delete(sess.ID)
+			if s.Metrics != nil {
+				s.Metrics.ActiveSessions.Store(int64(s.Sessions.Count()))
+			}
+			s.logAudit(audit.Event{
+				Identity:   sess.Identity,
+				AuthMethod: sess.AuthMethod,
+				SourceIP:   s.clientIP(r),
+				Target:     sid,
+				Outcome:    "reconnect_deny",
+				Detail:     "userinfo rejected: " + err.Error(),
+			})
+			http.Error(w, "session revoked or expired", http.StatusUnauthorized)
+			return
+		}
+		if refreshed != nil && refreshed.Subject != "" && refreshed.Subject != sess.Identity {
+			s.Sessions.Delete(sess.ID)
+			if s.Metrics != nil {
+				s.Metrics.ActiveSessions.Store(int64(s.Sessions.Count()))
+			}
+			s.logAudit(audit.Event{
+				Identity:   sess.Identity,
+				AuthMethod: sess.AuthMethod,
+				SourceIP:   s.clientIP(r),
+				Target:     sid,
+				Outcome:    "reconnect_deny",
+				Detail:     "userinfo subject mismatch",
+			})
+			http.Error(w, "session revoked or expired", http.StatusUnauthorized)
+			return
+		}
+		s.slideOIDCSession(sess)
+		if s.Authorizer != nil && s.Relay != nil {
+			if host, port, ok := s.Relay.SessionTarget(sid); ok {
+				var groups []string
+				if refreshed != nil {
+					groups = refreshed.Groups
+				}
+				dec, aerr := s.Authorizer.Authorize(r.Context(), authz.Request{
+					Identity:        sess.Identity,
+					OIDCGroupClaims: groups,
+					TargetHost:      host,
+					TargetPort:      port,
+				})
+				if aerr != nil || !dec.Allowed {
+					detail := "authorization revoked"
+					if aerr != nil {
+						detail = detail + ": " + aerr.Error()
+					}
+					s.logAudit(audit.Event{
+						Identity:   sess.Identity,
+						AuthMethod: sess.AuthMethod,
+						SourceIP:   s.clientIP(r),
+						Target:     sid,
+						Outcome:    "reconnect_deny",
+						Detail:     detail,
+					})
+					http.Error(w, "forbidden", http.StatusForbidden)
+					return
+				}
+			}
 		}
 	}
 
@@ -750,6 +935,17 @@ func (s *Server) handleV4Reconnect(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func normalizeOriginHost(scheme, host string) string {
+	h, p, err := net.SplitHostPort(host)
+	if err != nil {
+		return host
+	}
+	if (scheme == "https" && p == "443") || (scheme == "http" && p == "80") {
+		return h
+	}
+	return host
+}
+
 func (s *Server) isAllowedOrigin(req *http.Request, allowEmpty bool) bool {
 	origin := strings.TrimSpace(req.Header.Get("Origin"))
 	if origin == "" {
@@ -760,13 +956,15 @@ func (s *Server) isAllowedOrigin(req *http.Request, allowEmpty bool) bool {
 		return false
 	}
 	scheme := strings.ToLower(u.Scheme)
-	host := strings.ToLower(u.Host)
+	host := normalizeOriginHost(scheme, strings.ToLower(u.Host))
 	if scheme == "chrome-extension" {
 		return s.Config != nil && slices.Contains(s.Config.Server.AllowedExtensionIDs, host)
 	}
 	expected := strings.ToLower(s.relayEndpoint(req))
 	if expURL, err := url.Parse(expected); err == nil && expURL.Scheme != "" && expURL.Host != "" {
-		return scheme == strings.ToLower(expURL.Scheme) && host == strings.ToLower(expURL.Host)
+		expScheme := strings.ToLower(expURL.Scheme)
+		expHost := normalizeOriginHost(expScheme, strings.ToLower(expURL.Host))
+		return scheme == expScheme && host == expHost
 	}
 	return false
 }

@@ -2,6 +2,19 @@
 
 All notable changes to `gatekeeper` are documented in this file.
 
+## [0.1.4] - 2027-01-01
+
+### Fixed
+- `internal/relayv4`: fixed server `/v4/reconnect` races (`s.wCount` data race, `s.rmu` now covers `ssh.Write` + actual-byte `rCount`, `writeCmdForGen` prevents stale-gen `Ack` writes, `Close()` and `AttachAndReplay()` synchronized under `s.wmu`, `runSSHManaged` terminates immediately if initial `ConnectSuccess` fails), fixed `wsConn` leak on post-upgrade `MaxSessions` rejection, and added `Manager.SessionTarget`.
+- `internal/relayv4`: in `RunClientWithReconnect`, exit immediately on `stdio.Write` errors instead of retrying 60s, always close the active/latest WebSocket via `defer`, close `ws` before acquiring `wmu` to unblock stuck writes, and enforce monotonic `Ack` checks.
+- `internal/server`, `internal/auth`: re-run RBAC `Authorize` with refreshed userinfo groups on live OIDC relays and `/v4/reconnect` (closing/denying on group removal); distinguish `ErrUserInfoTransient` (5xx/429/network) from `ErrUserInfoRejected` (fail closed on connect/reconnect without deleting auth session on transient errors; retry once after `15s` on live relays before closing); add sliding `max_session_age` idle TTL to verify-mode OIDC sessions; validate OIDC sessions in `/cookie` (bouncing revoked sessions cleanly to `/auth/login`); enforce `https://` on all discovered OIDC endpoints; normalize default `:443`/`:80` in `isAllowedOrigin`; nil-check `s.Config` in `handleOIDCLogin`; strip port in `Server.clientIP` fallback; update `gatekeeper_active_sessions` on mTLS expiry; log `connect_error` on pre-upgrade/dial failures.
+- `internal/auth`: cap `SessionStore` at `DefaultMaxAuthSessions` (`16384`), pruning expired sessions first and evicting oldest `CreatedAt` when full.
+- `internal/httpx`: evict the oldest bucket instead of globally denying new IPs when `RateLimiter` reaches `maxTrackedClients`, and strip ephemeral port in `RateLimiter.Wrap`'s `r.RemoteAddr` fallback.
+- `internal/authz`: fail closed on empty `nisNetgroupTriple` fields (no empty-string wildcards), clamp LDAP search `timeLimit` to `>= 1s`, support flexible `users:` indentation, and support block-style lists under `rules` (`subjects`/`targets`/`ports`).
+- `internal/config`: reject empty scalar values (e.g., `acme.enabled: ""`, `server.max_sessions: ""`) instead of silently keeping defaults.
+- `cmd/gatekeeper`: bind the ACME `http-01` listener synchronously with `net.Listen` before serving to avoid startup bind races and swallowed errors.
+- `cmd/gatekeeper-client`: call `CloseIdleConnections()` on the per-renewal HTTP transport in `watchAndRenewClientCert`.
+
 ## [0.1.3] - 2027-01-01
 
 ### Fixed

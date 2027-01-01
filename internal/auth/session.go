@@ -15,6 +15,8 @@ const (
 	DefaultMTLSMaxTTL = 16 * time.Hour
 	// DefaultOIDCSessionTTL is used only when verify_userinfo_on_connect is false.
 	DefaultOIDCSessionTTL = 15 * time.Minute
+	// DefaultMaxAuthSessions caps in-memory sessions to bound RAM usage.
+	DefaultMaxAuthSessions = 16384
 	// SessionCookieName carries the opaque session identifier.
 	SessionCookieName = "gatekeeper_session"
 )
@@ -38,16 +40,18 @@ type Session struct {
 
 // SessionStore is a thread-safe in-memory session store.
 type SessionStore struct {
-	mu       sync.RWMutex
-	sessions map[string]Session
-	now      func() time.Time
+	mu          sync.RWMutex
+	sessions    map[string]Session
+	maxSessions int
+	now         func() time.Time
 }
 
 // NewSessionStore constructs an initialized SessionStore.
 func NewSessionStore() *SessionStore {
 	return &SessionStore{
-		sessions: make(map[string]Session),
-		now:      time.Now,
+		sessions:    make(map[string]Session),
+		maxSessions: DefaultMaxAuthSessions,
+		now:         time.Now,
 	}
 }
 
@@ -86,6 +90,32 @@ func (s *SessionStore) Create(sess Session) (Session, error) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	max := s.maxSessions
+	if max <= 0 {
+		max = DefaultMaxAuthSessions
+	}
+	if len(s.sessions) >= max {
+		for id, existing := range s.sessions {
+			if !existing.ExpiresAt.IsZero() && !existing.ExpiresAt.After(now) {
+				delete(s.sessions, id)
+			}
+		}
+		if len(s.sessions) >= max {
+			var oldestID string
+			var oldestTime time.Time
+			first := true
+			for id, existing := range s.sessions {
+				if first || existing.CreatedAt.Before(oldestTime) {
+					first = false
+					oldestID = id
+					oldestTime = existing.CreatedAt
+				}
+			}
+			if !first {
+				delete(s.sessions, oldestID)
+			}
+		}
+	}
 	s.sessions[sess.ID] = sess
 	return sess, nil
 }

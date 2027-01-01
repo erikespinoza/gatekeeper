@@ -64,6 +64,8 @@ func TestParse_RejectsSecretsAndInsecureConfig(t *testing.T) {
 		{"missing relay_endpoint with mtls", "server:\n  mtls_listen_addr: :8022\ntls:\n  cert_file: a.crt\n  key_file: a.key\n  client_ca_certs:\n    - ca.pem\n"},
 		{"capitalized bool in verify_userinfo_on_connect", "oidc:\n  verify_userinfo_on_connect: True\n"},
 		{"yes bool in acme.enabled", "acme:\n  enabled: yes\n"},
+		{"empty bool in acme.enabled", "acme:\n  enabled: \"\"\n"},
+		{"empty int in max_sessions", "server:\n  max_sessions: \"\"\n"},
 		{"trailing garbage in max_sessions", "server:\n  max_sessions: 256abc\n"},
 		{"negative max_sessions", "server:\n  max_sessions: -1\n"},
 		{"negative userinfo_reverify_interval", "oidc:\n  issuer_url: https://idp.example\n  client_id: x\n  userinfo_reverify_interval: -1m\n"},

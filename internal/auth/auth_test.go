@@ -110,3 +110,48 @@ func TestSessionStoreAndMTLSTTL(t *testing.T) {
 		t.Errorf("Get(expired) = %v, want ErrSessionNotFound", err)
 	}
 }
+
+func TestSessionStore_MaxSessionsEviction(t *testing.T) {
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	store := NewSessionStore()
+	store.maxSessions = 2
+	store.now = func() time.Time { return now }
+
+	s1, err := store.Create(Session{Identity: "alice", CreatedAt: now, ExpiresAt: now.Add(time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(10 * time.Second)
+	s2, err := store.Create(Session{Identity: "bob", CreatedAt: now, ExpiresAt: now.Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Adding s3 while s1 is oldest (not yet expired) evicts s1.
+	now = now.Add(10 * time.Second)
+	s3, err := store.Create(Session{Identity: "carol", CreatedAt: now, ExpiresAt: now.Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.Count() != 2 {
+		t.Fatalf("Count() = %d, want 2", store.Count())
+	}
+	if _, err := store.Get(s1.ID); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("expected oldest s1 evicted, got err=%v", err)
+	}
+	if _, err := store.Get(s2.ID); err != nil {
+		t.Fatalf("expected s2 retained, got err=%v", err)
+	}
+	if _, err := store.Get(s3.ID); err != nil {
+		t.Fatalf("expected s3 retained, got err=%v", err)
+	}
+
+	// Expire s2 and verify expired entry is pruned before s3.
+	store.UpdateExpiry(s2.ID, now.Add(time.Second))
+	now = now.Add(5 * time.Second)
+	if _, err := store.Create(Session{Identity: "dave", CreatedAt: now, ExpiresAt: now.Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Get(s3.ID); err != nil {
+		t.Fatalf("expected live s3 retained when s2 was expired, got err=%v", err)
+	}
+}

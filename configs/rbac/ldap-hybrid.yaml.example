@@ -25,6 +25,7 @@ ldap:
   # cache_ttl: "0s"
   # ca_cert_file: "/etc/gatekeeper/certs/ldap-ca.pem"
   group_base_dn: "ou=Groups,dc=example,dc=org"
+  # Empty fields in nisNetgroupTriple are rejected (fail-closed); use explicit values or "-".
   user_netgroup_dn: "ou=Netgroup,dc=example,dc=org"
   host_netgroup_dn: "ou=Netgroup,dc=example,dc=org"
 

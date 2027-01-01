@@ -2,6 +2,8 @@ package relayv4
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -276,5 +278,85 @@ func TestManager_ReconnectReplayAndOwnership(t *testing.T) {
 	}
 	if d, ok := dcmd.(Data); !ok || string(d) != "MISSED" {
 		t.Fatalf("got %#v, want Data(MISSED)", dcmd)
+	}
+	// SessionTarget returns the original target while active.
+	if gotHost, gotPort, ok := mgr.SessionTarget(sid); !ok || gotHost != host || gotPort != port {
+		t.Fatalf("SessionTarget(%q) = (%q, %d, %v), want (%q, %d, true)", sid, gotHost, gotPort, ok, host, port)
+	}
+}
+
+func TestSession_AttachAndReplayAfterClose(t *testing.T) {
+	c1, c2 := net.Pipe()
+	defer c2.Close()
+	sess, err := NewSession(c1, RoleServer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = sess.Close()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		up := websocket.Upgrader{}
+		ws, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		if err := sess.AttachAndReplay(ws, 0); err == nil {
+			t.Errorf("expected AttachAndReplay on closed session to fail")
+		}
+	}))
+	defer srv.Close()
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	ws, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	_, _, _ = ws.ReadMessage()
+}
+
+type failingWriteStdio struct {
+	r io.ReadCloser
+}
+
+func (f failingWriteStdio) Read(p []byte) (int, error) { return f.r.Read(p) }
+func (f failingWriteStdio) Write([]byte) (int, error)  { return 0, io.ErrClosedPipe }
+func (f failingWriteStdio) Close() error               { return f.r.Close() }
+
+func TestRunClientWithReconnect_StopsOnStdioWriteError(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pw.Close()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		up := websocket.Upgrader{}
+		ws, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer ws.Close()
+		var buf bytes.Buffer
+		_ = ConnectSuccess("12345678-1234-4234-8234-123456789012").Write(&buf)
+		_ = ws.WriteMessage(websocket.BinaryMessage, buf.Bytes())
+		buf.Reset()
+		_ = Data([]byte("boom")).Write(&buf)
+		_ = ws.WriteMessage(websocket.BinaryMessage, buf.Bytes())
+		time.Sleep(100 * time.Millisecond)
+	}))
+	defer srv.Close()
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	ws, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reconnectCalled := false
+	err = RunClientWithReconnect(context.Background(), failingWriteStdio{r: pr}, ws, func(context.Context, string, uint64) (*websocket.Conn, error) {
+		reconnectCalled = true
+		return nil, errors.New("should not be called")
+	})
+	if !errors.Is(err, errStdioWrite) {
+		t.Fatalf("got err=%v, want errStdioWrite", err)
+	}
+	if reconnectCalled {
+		t.Fatal("reconnect must not be called on stdio write failure")
 	}
 }

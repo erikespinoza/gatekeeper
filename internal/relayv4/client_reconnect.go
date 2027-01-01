@@ -3,6 +3,7 @@ package relayv4
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"sync"
 	"time"
@@ -17,7 +18,10 @@ const (
 
 // ErrStopReconnect signals that the client should not retry /v4/reconnect
 // (e.g., HTTP 401/403/404 or expired client certificate).
-var ErrStopReconnect = errors.New("stop reconnect")
+var (
+	ErrStopReconnect = errors.New("stop reconnect")
+	errStdioWrite    = errors.New("stdio write failed")
+)
 
 // ReconnectFunc dials /v4/reconnect?sid=<sid>&ack=<ack> and returns the new
 // WebSocket connection. Wrap permanent errors with ErrStopReconnect.
@@ -64,6 +68,19 @@ func RunClientWithReconnect(
 		}
 		return w.Close()
 	}
+
+	defer func() {
+		wmu.Lock()
+		c := curWS
+		curWS = nil
+		wmu.Unlock()
+		if c != nil {
+			_ = c.Close()
+		}
+		if ws != nil && ws != c {
+			_ = ws.Close()
+		}
+	}()
 
 	stdinDone := make(chan error, 1)
 	go func() {
@@ -148,7 +165,7 @@ func RunClientWithReconnect(
 				wmu.Unlock()
 			case Data:
 				if _, err := stdio.Write(c); err != nil {
-					return err
+					return fmt.Errorf("%w: %v", errStdioWrite, err)
 				}
 				mu.Lock()
 				rCount += uint64(len(c))
@@ -162,9 +179,12 @@ func RunClientWithReconnect(
 				}
 			case Ack:
 				mu.Lock()
-				if c.Ack() >= wCount {
-					wCount = c.Ack()
+				if c.Ack() < wCount {
+					prev := wCount
+					mu.Unlock()
+					return fmt.Errorf("reverse ack %d -> %d", prev, c.Ack())
 				}
+				wCount = c.Ack()
 				mu.Unlock()
 			}
 		}
@@ -177,7 +197,7 @@ func RunClientWithReconnect(
 			return err
 		default:
 		}
-		if errors.Is(wsErr, ErrAckOutOfWindow) {
+		if errors.Is(wsErr, ErrAckOutOfWindow) || errors.Is(wsErr, errStdioWrite) {
 			return wsErr
 		}
 
@@ -189,10 +209,11 @@ func RunClientWithReconnect(
 			return wsErr
 		}
 
+		// Close ws before acquiring wmu so any stuck writeCmdLocked unblocks immediately.
+		_ = ws.Close()
 		wmu.Lock()
 		curWS = nil
 		wmu.Unlock()
-		_ = ws.Close()
 
 		deadline := time.Now().Add(defaultClientReconnectWindow)
 		backoff := time.Second

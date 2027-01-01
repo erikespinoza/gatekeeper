@@ -222,13 +222,47 @@ func TestParseNetgroupTriple(t *testing.T) {
 	if !ok || tr.host != "host1.example.org" || tr.user != "alice" || tr.domain != "example.org" {
 		t.Fatalf("unexpected parse result: %+v ok=%v", tr, ok)
 	}
-	if !matchTripleField("", "anyone") {
-		t.Fatal("empty field should match as wildcard")
+	if matchTripleField("", "anyone") {
+		t.Fatal("empty field must not match as wildcard (fail-closed)")
 	}
 	if matchTripleField("-", "anyone") {
 		t.Fatal("'-' field should not match")
 	}
+	if !matchTripleField("alice", "alice") {
+		t.Fatal("exact field should match")
+	}
 	if _, ok := parseNetgroupTriple("invalid"); ok {
 		t.Fatal("expected invalid triple to fail")
+	}
+}
+
+func TestParsePolicy_FlexibleIndentAndBlockRuleLists(t *testing.T) {
+	yamlCfg := `
+allowed_ports:
+  - 22
+users:
+    alice:
+        groups: ["ops"]
+targets:
+    prod:
+        - "web*.example.org"
+rules:
+  - subjects:
+      - "@ops"
+    targets:
+      - "@prod"
+    ports:
+      - 22
+      - 2222
+`
+	pol, err := ParsePolicy([]byte(yamlCfg))
+	if err != nil {
+		t.Fatalf("ParsePolicy() error = %v", err)
+	}
+	if len(pol.Users["alice"]) != 1 || pol.Users["alice"][0] != "ops" {
+		t.Fatalf("unexpected users map: %+v", pol.Users)
+	}
+	if len(pol.Rules) != 1 || len(pol.Rules[0].Subjects) != 1 || len(pol.Rules[0].Targets) != 1 || len(pol.Rules[0].Ports) != 2 {
+		t.Fatalf("unexpected parsed rule: %+v", pol.Rules)
 	}
 }

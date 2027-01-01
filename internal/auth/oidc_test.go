@@ -88,8 +88,12 @@ func TestOIDCProvider_PKCEAndUserInfo(t *testing.T) {
 		})
 	})
 	mux.HandleFunc("/userinfo", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer tok-valid" || userInfoStatus != http.StatusOK {
+		if r.Header.Get("Authorization") != "Bearer tok-valid" {
 			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if userInfoStatus != http.StatusOK {
+			w.WriteHeader(userInfoStatus)
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -199,5 +203,34 @@ func TestOIDCProvider_PKCEAndUserInfo(t *testing.T) {
 	}
 	if got := SanitizeReturnTo("/cookie?ext=abc&path=html/nassh.html"); got != "/cookie?ext=abc&path=html/nassh.html" {
 		t.Errorf("SanitizeReturnTo(valid) = %q", got)
+	}
+
+	// HTTP 503 on userinfo returns ErrUserInfoTransient, distinct from ErrUserInfoRejected.
+	userInfoStatus = http.StatusServiceUnavailable
+	if _, err := p.VerifyUserInfo(context.Background(), ident.AccessToken); !errors.Is(err, ErrUserInfoTransient) {
+		t.Errorf("VerifyUserInfo(503) err = %v, want ErrUserInfoTransient", err)
+	}
+}
+
+func TestNewOIDCProvider_RejectsNonHTTPSEndpoints(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(DiscoveryDoc{
+			Issuer:                srv.URL,
+			AuthorizationEndpoint: "http://insecure.example/auth",
+			TokenEndpoint:         srv.URL + "/token",
+			UserInfoEndpoint:      srv.URL + "/userinfo",
+			JWKSURI:               srv.URL + "/jwks",
+		})
+	}))
+	defer srv.Close()
+
+	_, err := NewOIDCProvider(context.Background(), OIDCConfig{
+		IssuerURL:  srv.URL,
+		ClientID:   "gatekeeper",
+		HTTPClient: srv.Client(),
+	})
+	if err == nil {
+		t.Fatal("expected error for non-HTTPS authorization_endpoint, got nil")
 	}
 }

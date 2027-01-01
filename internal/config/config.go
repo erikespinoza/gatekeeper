@@ -266,12 +266,12 @@ func Parse(data []byte) (*Config, error) {
 			continue
 		}
 
-		key, val, ok := splitKV(trimmed)
+		key, rawVal, ok := splitKV(trimmed)
 		if !ok {
 			return nil, fmt.Errorf("line %d: expected key: value", lineNo)
 		}
 		listKey = key
-		val = unquote(val)
+		val := unquote(rawVal)
 
 		if section == "server" && key == "observability_allowed_cidrs" && !obsSeen {
 			obsSeen = true
@@ -285,7 +285,7 @@ func Parse(data []byte) (*Config, error) {
 			scopesSeen = true
 			cfg.OIDC.Scopes = nil
 		}
-		if err := applyKV(cfg, section, key, val, lineNo); err != nil {
+		if err := applyKV(cfg, section, key, rawVal, val, lineNo); err != nil {
 			return nil, err
 		}
 	}
@@ -318,11 +318,27 @@ func appendListItem(cfg *Config, section, key, item string, lineNo int) error {
 	return nil
 }
 
-func applyKV(cfg *Config, section, key, val string, lineNo int) error {
-	if val == "" {
-		if section == "server" && key == "mtls_listen_addr" {
-			cfg.Server.MTLSListenAddr = ""
-		}
+func isBlockListKey(section, key string) bool {
+	switch section + "." + key {
+	case "server.trusted_proxy_cidrs",
+		"server.observability_allowed_cidrs",
+		"server.allowed_extension_ids",
+		"tls.client_ca_certs",
+		"tls.client_ca_urls",
+		"acme.domains",
+		"oidc.scopes":
+		return true
+	default:
+		return false
+	}
+}
+
+func applyKV(cfg *Config, section, key, rawVal, val string, lineNo int) error {
+	if rawVal == "" && isBlockListKey(section, key) {
+		return nil
+	}
+	if val == "" && section == "server" && key == "mtls_listen_addr" {
+		cfg.Server.MTLSListenAddr = ""
 		return nil
 	}
 	var err error

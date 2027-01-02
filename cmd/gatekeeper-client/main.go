@@ -328,7 +328,8 @@ func runProxy(ctx context.Context, cfg *clientConfig, host string, port int) err
 	tlsCfg.Certificates = []tls.Certificate{cert}
 
 	httpClient := &http.Client{
-		Timeout: cfg.Timeout,
+		Timeout:       cfg.Timeout,
+		CheckRedirect: rejectRedirects,
 		Transport: &http.Transport{
 			TLSClientConfig: tlsCfg,
 		},
@@ -477,8 +478,9 @@ func watchAndRenewClientCert(ctx context.Context, cfg *clientConfig, rootCAs *x5
 				TLSClientConfig: renewTLS,
 			}
 			client := &http.Client{
-				Timeout:   cfg.Timeout,
-				Transport: tr,
+				Timeout:       cfg.Timeout,
+				CheckRedirect: rejectRedirects,
+				Transport:     tr,
 			}
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+server+"/cookie", nil)
 			if err != nil {
@@ -502,6 +504,10 @@ func watchAndRenewClientCert(ctx context.Context, cfg *clientConfig, rootCAs *x5
 			}
 		}
 	}
+}
+
+func rejectRedirects(req *http.Request, _ []*http.Request) error {
+	return fmt.Errorf("unexpected redirect to %q", req.URL.Redacted())
 }
 
 func expandHome(p, home string) string {

@@ -52,7 +52,8 @@ func NewCAStore(files, urls []string, httpClient *http.Client) (*CAStore, error)
 			Transport: &http.Transport{
 				TLSClientConfig: NewClientConfig(nil),
 			},
-			Timeout: DefaultCAFetchTimeout,
+			CheckRedirect: CheckHTTPSRedirect,
+			Timeout:       DefaultCAFetchTimeout,
 		}
 	}
 	return &CAStore{

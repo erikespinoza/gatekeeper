@@ -74,11 +74,12 @@ func (s *Server) oidcIdleTTL() time.Duration {
 	return auth.DefaultMTLSMaxTTL
 }
 
-func (s *Server) slideOIDCSession(sess auth.Session) {
+func (s *Server) slideOIDCSession(sess auth.Session) bool {
 	if sess.AuthMethod != "oidc" || s.Config == nil || !s.Config.OIDC.VerifyUserInfoOnConnect || s.Sessions == nil {
-		return
+		return true
 	}
-	s.Sessions.UpdateExpiry(sess.ID, s.currentTime().UTC().Add(s.oidcIdleTTL()))
+	_, ok := s.Sessions.UpdateExpiry(sess.ID, s.currentTime().UTC().Add(s.oidcIdleTTL()))
+	return ok
 }
 
 func (s *Server) relayEndpoint(r *http.Request) string {
@@ -96,6 +97,17 @@ func (s *Server) relayEndpoint(r *http.Request) string {
 	return "https://" + host
 }
 
+func withSecurityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		next.ServeHTTP(w, r)
+	})
+}
+
 // MainHandler builds the HTTP handler for the main HTTPS listener (:8443).
 func (s *Server) MainHandler() http.Handler {
 	mux := http.NewServeMux()
@@ -107,7 +119,7 @@ func (s *Server) MainHandler() http.Handler {
 	mux.HandleFunc("/cookie", rl.Wrap(s.clientIP, s.handleMainCookie))
 	mux.HandleFunc("/v4/connect", rl.Wrap(s.clientIP, s.handleV4Connect))
 	mux.HandleFunc("/v4/reconnect", rl.Wrap(s.clientIP, s.handleV4Reconnect))
-	return mux
+	return withSecurityHeaders(mux)
 }
 
 // MTLSHandler builds the HTTP handler for the dedicated X.509 mTLS listener (:8022).
@@ -115,7 +127,7 @@ func (s *Server) MTLSHandler() http.Handler {
 	mux := http.NewServeMux()
 	rl := httpx.NewRateLimiter(httpx.DefaultRateLimitPerSec, httpx.DefaultRateLimitBurst)
 	mux.HandleFunc("/cookie", rl.Wrap(s.clientIP, s.handleMTLSCookie))
-	return mux
+	return withSecurityHeaders(mux)
 }
 
 const oidcStateCookieName = "gatekeeper_oidc_state"
@@ -248,7 +260,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		SourceIP:   s.clientIP(r),
 		Outcome:    "success",
 	})
-	setSessionCookie(w, created)
+	setSessionCookie(w, created, s.Config != nil && s.Config.OIDC.VerifyUserInfoOnConnect)
 	http.Redirect(w, r, auth.SanitizeReturnTo(returnTo), http.StatusFound)
 }
 
@@ -313,7 +325,7 @@ func (s *Server) handleMTLSCookie(w http.ResponseWriter, r *http.Request) {
 			SourceIP:   s.clientIP(r),
 			Outcome:    "mtls_renew",
 		})
-		setSessionCookie(w, updated)
+		setSessionCookie(w, updated, false)
 		writeJSON(w, http.StatusOK, cookieResponse{
 			Endpoint:  s.relayEndpoint(r),
 			SessionID: updated.ID,
@@ -347,7 +359,7 @@ func (s *Server) handleMTLSCookie(w http.ResponseWriter, r *http.Request) {
 		SourceIP:   s.clientIP(r),
 		Outcome:    "success",
 	})
-	setSessionCookie(w, created)
+	setSessionCookie(w, created, false)
 	writeJSON(w, http.StatusOK, cookieResponse{
 		Endpoint:  s.relayEndpoint(r),
 		SessionID: created.ID,
@@ -360,6 +372,10 @@ func (s *Server) handleMainCookie(w http.ResponseWriter, r *http.Request) {
 		s.Metrics.RequestsTotal.Add(1)
 	}
 	ext := strings.TrimSpace(r.URL.Query().Get("ext"))
+	if ext != "" && (s.Config == nil || !slices.Contains(s.Config.Server.AllowedExtensionIDs, ext)) {
+		http.Error(w, "extension not allowed", http.StatusForbidden)
+		return
+	}
 	sess, err := s.lookupSession(r)
 	if err != nil {
 		if s.OIDC != nil && ext != "" {
@@ -376,6 +392,13 @@ func (s *Server) handleMainCookie(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "identity provider temporarily unavailable", http.StatusServiceUnavailable)
 				return
 			}
+			s.logAudit(audit.Event{
+				Identity:   sess.Identity,
+				AuthMethod: sess.AuthMethod,
+				SourceIP:   s.clientIP(r),
+				Outcome:    "failure",
+				Detail:     "cookie userinfo rejected: " + err.Error(),
+			})
 			s.Sessions.Delete(sess.ID)
 			if s.Metrics != nil {
 				s.Metrics.ActiveSessions.Store(int64(s.Sessions.Count()))
@@ -388,6 +411,13 @@ func (s *Server) handleMainCookie(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if refreshed != nil && refreshed.Subject != "" && refreshed.Subject != sess.Identity {
+			s.logAudit(audit.Event{
+				Identity:   sess.Identity,
+				AuthMethod: sess.AuthMethod,
+				SourceIP:   s.clientIP(r),
+				Outcome:    "failure",
+				Detail:     "cookie userinfo subject mismatch",
+			})
 			s.Sessions.Delete(sess.ID)
 			if s.Metrics != nil {
 				s.Metrics.ActiveSessions.Store(int64(s.Sessions.Count()))
@@ -463,7 +493,7 @@ func (s *Server) handleNasshCookieResponse(w http.ResponseWriter, r *http.Reques
 
 func sanitizeExtensionPath(raw string) (string, bool) {
 	p := strings.TrimPrefix(strings.TrimSpace(raw), "/")
-	if p == "" || strings.Contains(p, "..") || strings.ContainsRune(p, '\\') {
+	if p == "" || strings.Contains(p, "..") || strings.ContainsRune(p, '\\') || strings.ContainsAny(p, "?#") {
 		return "", false
 	}
 	for i := 0; i < len(p); i++ {
@@ -766,7 +796,20 @@ func (s *Server) startRelayAuthWatcher(ctx context.Context, cancel context.Cance
 						cancel()
 						return
 					}
-					s.slideOIDCSession(sess)
+					if !s.slideOIDCSession(sess) {
+						if s.Metrics != nil {
+							s.Metrics.ActiveSessions.Store(int64(s.Sessions.Count()))
+						}
+						s.logAudit(audit.Event{
+							Identity:   sess.Identity,
+							AuthMethod: sess.AuthMethod,
+							SourceIP:   sourceIP,
+							Outcome:    "session_revoked",
+							Detail:     "oidc session expired or evicted",
+						})
+						cancel()
+						return
+					}
 					if s.Authorizer != nil {
 						var groups []string
 						if refreshed != nil {
@@ -988,7 +1031,7 @@ func (s *Server) logAudit(ev audit.Event) {
 	}
 }
 
-func setSessionCookie(w http.ResponseWriter, sess auth.Session) {
+func setSessionCookie(w http.ResponseWriter, sess auth.Session, sessionOnly bool) {
 	// SameSite=None; Secure is required so Chrome's chrome-extension:// origin
 	// sends the session cookie on wss://.../v4/connect upgrades. Cross-site
 	// WebSocket hijacking is prevented by the exact Origin + allowed_extension_ids
@@ -1001,7 +1044,7 @@ func setSessionCookie(w http.ResponseWriter, sess auth.Session) {
 		Secure:   true,
 		SameSite: http.SameSiteNoneMode,
 	}
-	if !sess.ExpiresAt.IsZero() {
+	if !sessionOnly && !sess.ExpiresAt.IsZero() {
 		c.Expires = sess.ExpiresAt
 	}
 	http.SetCookie(w, c)

@@ -78,11 +78,11 @@ func (p *ProxyConfig) ClientIP(r *http.Request) string {
 	for i := len(parts) - 1; i >= 0; i-- {
 		candidate := strings.TrimSpace(parts[i])
 		if candidate == "" {
-			continue
+			return remoteStr
 		}
 		ip, err := netip.ParseAddr(candidate)
 		if err != nil {
-			continue
+			return remoteStr
 		}
 		ip = ip.Unmap()
 		if !p.isTrustedIP(ip) {

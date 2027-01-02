@@ -78,6 +78,9 @@ func run(cfgPath string) error {
 				Addr:              cfg.ACME.HTTP01ListenAddr,
 				Handler:           acmeMgr.HTTP01Handler(),
 				ReadHeaderTimeout: 10 * time.Second,
+				ReadTimeout:       15 * time.Second,
+				WriteTimeout:      15 * time.Second,
+				IdleTimeout:       30 * time.Second,
 			}
 			defer func() {
 				if http01Srv != nil {
@@ -208,6 +211,7 @@ func run(cfgPath string) error {
 		Handler:           srv.MainHandler(),
 		TLSConfig:         mainTLS,
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	errCh := make(chan error, 2)
@@ -228,6 +232,9 @@ func run(cfgPath string) error {
 			Handler:           srv.MTLSHandler(),
 			TLSConfig:         mtlsTLS,
 			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       15 * time.Second,
+			WriteTimeout:      15 * time.Second,
+			IdleTimeout:       60 * time.Second,
 		}
 		go func() {
 			logger.Info("starting mtls listener", "addr", cfg.Server.MTLSListenAddr)

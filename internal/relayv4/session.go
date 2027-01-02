@@ -124,12 +124,15 @@ func (s *Session) configureWS(ws *websocket.Conn) {
 // Run pumps bidirectional corp-relay-v4 frames between ws and ssh until either
 // side closes or returns an error.
 func (s *Session) Run(ws *websocket.Conn) error {
-	gen := s.wsGen.Add(1)
-	s.ws.Store(ws)
+	s.wmu.Lock()
 	if s.closed.Load() {
+		s.wmu.Unlock()
 		_ = ws.Close()
 		return errors.New("session closed before start")
 	}
+	gen := s.wsGen.Add(1)
+	s.ws.Store(ws)
+	s.wmu.Unlock()
 	s.configureWS(ws)
 	defer s.Close()
 
@@ -147,12 +150,15 @@ func (s *Session) RunManaged(ws *websocket.Conn, grace time.Duration) error {
 	if grace <= 0 {
 		return s.Run(ws)
 	}
-	gen := s.wsGen.Add(1)
-	s.ws.Store(ws)
+	s.wmu.Lock()
 	if s.closed.Load() {
+		s.wmu.Unlock()
 		_ = ws.Close()
 		return errors.New("session closed before start")
 	}
+	gen := s.wsGen.Add(1)
+	s.ws.Store(ws)
+	s.wmu.Unlock()
 	s.configureWS(ws)
 	defer s.Close()
 

@@ -568,4 +568,73 @@ rules:
 	if cookieRec.Code != http.StatusFound || !bytes.HasPrefix([]byte(cookieRec.Header().Get("Location")), []byte("/auth/login?next=")) {
 		t.Fatalf("revoked /cookie got status=%d location=%q", cookieRec.Code, cookieRec.Header().Get("Location"))
 	}
+
+	// Unlisted ext on unauthenticated /cookie must return 403, not redirect to /auth/login.
+	unauthBadExtRec := httptest.NewRecorder()
+	unauthBadExtReq := httptest.NewRequest(http.MethodGet, "/cookie?ext=evil&path=html/nassh_google_relay.html", nil)
+	s.handleMainCookie(unauthBadExtRec, unauthBadExtReq)
+	if unauthBadExtRec.Code != http.StatusForbidden {
+		t.Fatalf("unauthenticated unlisted ext status = %d, want 403", unauthBadExtRec.Code)
+	}
+
+	// Query and fragment characters must be rejected in sanitizeExtensionPath.
+	for _, bad := range []string{"html/nassh.html#inj", "html/nassh.html?x=1"} {
+		if _, ok := sanitizeExtensionPath(bad); ok {
+			t.Errorf("sanitizeExtensionPath(%q) succeeded, want rejected", bad)
+		}
+	}
+
+	// Verify-mode OIDC cookie omits Expires (browser session cookie).
+	cRec := httptest.NewRecorder()
+	setSessionCookie(cRec, auth.Session{ID: "s1", ExpiresAt: time.Now().Add(time.Hour)}, true)
+	cookies := cRec.Result().Cookies()
+	if len(cookies) != 1 || !cookies[0].Expires.IsZero() {
+		t.Fatalf("verify-mode cookie expected zero Expires, got %+v", cookies)
+	}
+
+	// Watcher cancels if the OIDC session was evicted/deleted from SessionStore.
+	uiStatus = http.StatusOK
+	groups = []string{"ops"}
+	cfg.OIDC.UserInfoReverifyInterval = 15 * time.Millisecond
+	evictSess, err := sessions.Create(auth.Session{
+		Identity:    "alice",
+		AuthMethod:  "oidc",
+		Groups:      []string{"ops"},
+		AccessToken: "tok",
+		ExpiresAt:   time.Now().Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions.Delete(evictSess.ID)
+	wCtx, wCancel := context.WithCancel(context.Background())
+	defer wCancel()
+	s.startRelayAuthWatcher(wCtx, wCancel, evictSess, "127.0.0.1", echoHost, echoPort)
+	select {
+	case <-wCtx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("expected startRelayAuthWatcher to cancel after session eviction")
+	}
+}
+
+func TestSecurityHeaders(t *testing.T) {
+	s := &Server{Config: config.Defaults()}
+	want := map[string]string{
+		"X-Content-Type-Options":    "nosniff",
+		"Referrer-Policy":           "no-referrer",
+		"X-Frame-Options":           "DENY",
+		"Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+	}
+	for name, h := range map[string]http.Handler{
+		"main": s.MainHandler(),
+		"mtls": s.MTLSHandler(),
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/cookie", nil))
+		for k, v := range want {
+			if got := rec.Header().Get(k); got != v {
+				t.Errorf("%s header %s = %q, want %q", name, k, got, v)
+			}
+		}
+	}
 }

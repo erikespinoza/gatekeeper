@@ -193,3 +193,19 @@ func TestCAStore(t *testing.T) {
 		t.Fatal("expected last known-good pool to be preserved")
 	}
 }
+
+func TestCheckHTTPSRedirect(t *testing.T) {
+	httpsReq := httptest.NewRequest(http.MethodGet, "https://example.org/next", nil)
+	httpReq := httptest.NewRequest(http.MethodGet, "http://example.org/downgrade", nil)
+
+	if err := CheckHTTPSRedirect(httpsReq, []*http.Request{httpsReq}); err != nil {
+		t.Fatalf("expected valid https redirect allowed, got %v", err)
+	}
+	if err := CheckHTTPSRedirect(httpReq, []*http.Request{httpsReq}); err == nil {
+		t.Fatal("expected http downgrade redirect rejected")
+	}
+	tooMany := []*http.Request{httpsReq, httpsReq, httpsReq, httpsReq, httpsReq}
+	if err := CheckHTTPSRedirect(httpsReq, tooMany); err == nil {
+		t.Fatal("expected redirect chain >= 5 rejected")
+	}
+}

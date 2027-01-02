@@ -154,7 +154,8 @@ func NewOIDCProvider(ctx context.Context, cfg OIDCConfig) (*OIDCProvider, error)
 			Transport: &http.Transport{
 				TLSClientConfig: tlsx.NewClientConfig(pool),
 			},
-			Timeout: cfg.Timeout,
+			CheckRedirect: tlsx.CheckHTTPSRedirect,
+			Timeout:       cfg.Timeout,
 		}
 	}
 	discURL := strings.TrimRight(cfg.IssuerURL, "/") + "/.well-known/openid-configuration"

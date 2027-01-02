@@ -125,6 +125,9 @@ func (c *Config) Validate() error {
 	if c == nil {
 		return errors.New("config is nil")
 	}
+	if strings.TrimSpace(c.Server.ListenAddr) == "" {
+		return errors.New("server.listen_addr must not be empty")
+	}
 	if c.Server.DialTimeout <= 0 {
 		return errors.New("server.dial_timeout must be > 0")
 	}

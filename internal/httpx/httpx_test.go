@@ -55,6 +55,12 @@ func TestProxyConfig_TrustedMultiHop(t *testing.T) {
 	if got := pc.Scheme(r); got != "https" {
 		t.Errorf("invalid proto Scheme() = %q, want https", got)
 	}
+
+	// Malformed rightmost X-Forwarded-For entry must fail closed to direct peer IP.
+	r.Header.Set("X-Forwarded-For", "1.2.3.4, not-an-ip")
+	if got := pc.ClientIP(r); got != "10.0.0.2" {
+		t.Errorf("malformed XFF ClientIP() = %q, want 10.0.0.2", got)
+	}
 }
 
 func TestObservability_LocalhostOnly(t *testing.T) {

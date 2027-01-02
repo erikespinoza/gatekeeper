@@ -157,11 +157,13 @@ func (m *Manager) issueAndStore(ctx context.Context, certPath, keyPath string) e
 	legoCfg := lego.NewConfig(user)
 	legoCfg.CADirURL = m.cfg.DirectoryURL
 	legoCfg.Certificate.KeyType = certcrypto.EC256
+	tr := &http.Transport{
+		TLSClientConfig: tlsx.NewClientConfig(nil),
+	}
+	defer tr.CloseIdleConnections()
 	legoCfg.HTTPClient = &http.Client{
-		Timeout: DefaultHTTPTimeout,
-		Transport: &http.Transport{
-			TLSClientConfig: tlsx.NewClientConfig(nil),
-		},
+		Timeout:   DefaultHTTPTimeout,
+		Transport: tr,
 	}
 
 	client, err := lego.NewClient(legoCfg)

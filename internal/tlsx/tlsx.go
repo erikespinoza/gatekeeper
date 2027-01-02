@@ -7,7 +7,9 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
+	"strings"
 )
 
 const (
@@ -65,4 +67,15 @@ func LoadCertPool(paths []string) (*x509.CertPool, error) {
 		return nil, errors.New("empty CA pool")
 	}
 	return pool, nil
+}
+
+// CheckHTTPSRedirect permits up to 5 redirects strictly over https://.
+func CheckHTTPSRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 5 {
+		return errors.New("stopped after 5 redirects")
+	}
+	if strings.ToLower(req.URL.Scheme) != "https" {
+		return fmt.Errorf("refusing redirect to non-HTTPS URL %q", req.URL.Scheme)
+	}
+	return nil
 }

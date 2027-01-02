@@ -2,6 +2,18 @@
 
 All notable changes to `gatekeeper` are documented in this file.
 
+## [0.1.5] - 2027-01-01
+
+### Fixed
+- `internal/server`: omit `Expires` on verify-mode OIDC `gatekeeper_session` cookies so Chrome keeps them as browser session cookies while `SessionStore` enforces the sliding `max_session_age` idle TTL; reject `?` and `#` in `sanitizeExtensionPath`; enforce `AllowedExtensionIDs` before `/auth/login` redirects on `/cookie`; audit-log `VerifyUserInfo` rejections on `/cookie`; and cancel live OIDC relays when `slideOIDCSession` reports the session was expired or evicted.
+- `internal/relayv4`: trigger immediate reconnect on `stdin` WebSocket write failures in `RunClientWithReconnect` (instead of waiting up to 90s for idle timeout), and guard `s.closed.Load()` + `s.ws.Store(ws)` under `s.wmu` in `Run`/`RunManaged`.
+- `internal/httpx`: fail closed to direct peer IP in `ProxyConfig.ClientIP` when `X-Forwarded-For` contains an empty or malformed hop.
+- `internal/config`: reject empty `server.listen_addr` in `Validate()` instead of letting `http.Server` bind `:443`.
+- `internal/acme`: close idle transport connections via `defer tr.CloseIdleConnections()` after `issueAndStore`.
+- `internal/tlsx`, `internal/auth`, `cmd/gatekeeper-client`: enforce `https://`-only redirects (max 5 hops) via `tlsx.CheckHTTPSRedirect` on `CAStore` and `OIDCProvider`, and reject all redirects in `gatekeeper-client`.
+- `cmd/gatekeeper`: add `ReadTimeout`/`WriteTimeout`/`IdleTimeout` on `:8080` (`15s`/`15s`/`30s`) and `:8022` (`15s`/`15s`/`60s`), and `IdleTimeout: 120s` on `:8443`.
+- `internal/server`: add baseline security headers (`X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `Strict-Transport-Security: max-age=31536000; includeSubDomains`) to `MainHandler()` and `MTLSHandler()`.
+
 ## [0.1.4] - 2027-01-01
 
 ### Fixed

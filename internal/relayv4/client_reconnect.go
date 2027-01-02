@@ -91,10 +91,17 @@ func RunClientWithReconnect(
 				wmu.Lock()
 				replay.Append(buf[:n])
 				c := curWS
+				var werr error
 				if c != nil {
-					_ = writeCmdLocked(c, Data(buf[:n]))
+					werr = writeCmdLocked(c, Data(buf[:n]))
+					if werr != nil {
+						curWS = nil
+					}
 				}
 				wmu.Unlock()
+				if werr != nil && c != nil {
+					_ = c.Close()
+				}
 			}
 			if err != nil {
 				wmu.Lock()
